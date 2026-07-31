@@ -10,6 +10,14 @@ código, para pasárselo a un agente.
 Un copycat de [react-grab](https://github.com/aidenybai/react-grab) construido
 sobre el design system del proyecto `portfolio`.
 
+## Requisitos
+
+Node ≥ 22.13 y pnpm 11 (lo fija `packageManager`, así que corepack lo resuelve
+solo). pnpm 11 aplica dos políticas de supply-chain que conviene conocer: rechaza
+paquetes publicados hace menos de 24 h, y exige aprobar los build scripts —
+`esbuild` está aprobado en `pnpm-workspace.yaml` porque necesita su postinstall
+para enlazar el binario nativo.
+
 ## Probarlo
 
 ```bash
@@ -47,10 +55,12 @@ cualquier cambio en el core se ve al instante sin re-empaquetar. Si preferís no
 tocar el `package.json`, `pnpm link /ruta/a/local-toolbar/packages/core` hace lo
 mismo de forma imperativa.
 
-> **No uses `pnpm link --global`.** Registra el paquete bien, pero consumirlo
-> falla con *"Symlink path is the same as the target path"*. Verificado en pnpm
-> 10.33.2 y 10.34.5, desde `/tmp` y desde el home — no es la versión ni la ruta.
-> Y pnpm 11 no es salida: requiere Node ≥ 22.13.
+> **`pnpm link --global <nombre>` no existe más.** No es un bug de instalación:
+> pnpm lo removió a propósito. En pnpm 11 el error lo dice explícito —
+> `ERR_PNPM_LINK_BAD_PARAMS: Cannot link by package name. Use a relative or
+> absolute path instead` — mientras que pnpm 10 fallaba con un mensaje confuso
+> (*"Symlink path is the same as the target path"*). Linkear por ruta es la
+> forma soportada, no un rodeo.
 
 Después, **como primer import estático** de tu entry:
 
