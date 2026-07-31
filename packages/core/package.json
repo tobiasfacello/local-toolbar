@@ -1,0 +1,33 @@
+{
+  "name": "local-toolbar",
+  "version": "0.0.0",
+  "description": "Copy any UI element, with its React source location, for your agent",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "size": "node scripts/check-bundle-size.mjs"
+  },
+  "dependencies": {
+    "@local-toolbar/tokens": "workspace:*",
+    "bippy": "^0.6.1",
+    "solid-js": "^1.9.14"
+  },
+  "peerDependencies": {
+    "react": ">=17.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.1"
+  }
+}
