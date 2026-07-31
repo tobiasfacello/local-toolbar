@@ -105,9 +105,30 @@ Si llega tarde, el grab **sigue funcionando** — el fiber se lee del nodo DOM, 
 del hook — pero la resolución de source pierde cobertura, y el core lo dice en
 consola.
 
-Para producción, guardá el import con tu bundler (`import.meta.env.DEV`,
-`process.env.NODE_ENV`) o dejá que el propio paquete se desactive: no se monta
-si `NODE_ENV === "production"`.
+### Mantenerlo fuera de producción
+
+El paquete se distribuye pre-bundleado, así que **no puede autodesactivarse**:
+esbuild resuelve `process.env.NODE_ENV` al compilar el bundle, no al compilar tu
+app, y el chequeo interno llega ya evaluado. Sacarlo de producción es
+responsabilidad de la integración.
+
+Un import estático guardado no alcanza — el bundler lo incluye igual. Guardarlo
+con `if (import.meta.env.DEV) await import(...)` sí lo elimina del build, pero
+como los imports estáticos de ESM se hoistean, el toolbar carga después de
+`react-dom` y pierde cobertura de source.
+
+La forma que resuelve las dos cosas a la vez es un plugin de Vite `apply:
+"serve"` que inyecte un `<script>` clásico en el `<head>`: se ejecuta antes que
+cualquier module script — es decir, antes que React — y el plugin no existe
+durante `vite build`, así que el bundle de producción no lo referencia.
+
+```ts
+// vite.config.ts
+plugins: [react(), localToolbar()]
+```
+
+Hay una implementación completa en
+[`docs/how-it-works.md`](docs/how-it-works.md#cómo-se-integra).
 
 ## Estructura
 

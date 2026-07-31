@@ -17,8 +17,13 @@ export type {
  * up anyway.
  *
  * `process.env.NODE_ENV` rather than `import.meta.env`, because the latter is
- * only valid in ESM and this package also ships CJS and IIFE builds. Bundlers
- * substitute it statically, so the branch is eliminated at build time.
+ * only valid in ESM and this package also ships CJS and IIFE builds.
+ *
+ * The backstop only fires when the package is consumed from source. esbuild
+ * substitutes `process.env.NODE_ENV` while building *this* package — for a
+ * browser target it does so even with no explicit `define` — so the branch
+ * reaches consumers already evaluated. Keeping the overlay out of a production
+ * build is therefore the integration's job, not this check's.
  */
 declare const process: { env?: { NODE_ENV?: string } } | undefined;
 

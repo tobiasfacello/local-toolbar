@@ -411,15 +411,42 @@ aunque el árbol se re-renderice antes de que copies.
 
 ## Cómo se integra
 
-**Vite** — al tope del entry, antes de los imports de React:
+Hay dos requisitos y están en tensión: cargar **antes que React**, y **no llegar
+a producción**.
+
+Un import estático primero cumple el primero y falla el segundo — el bundler lo
+incluye aunque el overlay no se monte. Un `if (import.meta.env.DEV) await
+import(...)` cumple el segundo y falla el primero: los imports estáticos de ESM
+se hoistean, así que `react-dom` se inicializa antes igual. Y el paquete no
+puede autodesactivarse en producción, porque se distribuye pre-bundleado y
+esbuild ya resolvió `process.env.NODE_ENV` al compilarlo.
+
+**Vite** — un plugin `apply: "serve"` resuelve las dos cosas:
 
 ```ts
-if (import.meta.env.DEV) {
-  import("local-toolbar");
-}
+export const localToolbar = (): Plugin => ({
+  name: "local-toolbar",
+  apply: "serve", // ausente en `vite build`: el bundle nunca lo referencia
+  transformIndexHtml: () => [
+    {
+      tag: "script",
+      attrs: { src: "/@local-toolbar" },
+      // Un <script> clásico corre sincrónicamente donde está; los module
+      // scripts se difieren al final del parseo. Prependerlo es la única
+      // ubicación que le gana a /src/main.tsx de forma confiable.
+      injectTo: "head-prepend",
+    },
+  ],
+  configureServer(server) {
+    server.middlewares.use("/@local-toolbar", (_req, res) => {
+      res.setHeader("Content-Type", "text/javascript");
+      createReadStream(BUNDLE_PATH).pipe(res);
+    });
+  },
+});
 ```
 
-**Next.js (App Router)** — en `app/layout.tsx`:
+**Next.js (App Router)** — en `app/layout.tsx`, mismo principio:
 
 ```tsx
 {process.env.NODE_ENV === "development" && (
@@ -427,8 +454,11 @@ if (import.meta.env.DEV) {
 )}
 ```
 
-En ambos casos el punto es el mismo: **antes que React**. Si llega tarde, la
-instrumentación no toma y el core lo dice en consola.
+Cargar desde el `<head>` implica que `document.body` todavía no existe. El core
+lo contempla: instala la instrumentación en el acto y difiere el montaje del DOM
+hasta `DOMContentLoaded`. Si aun así llega tarde, el grab sigue funcionando —
+el fiber se lee del nodo DOM — pero la resolución de source pierde cobertura, y
+el core lo dice en consola.
 
 ### Atajos
 
