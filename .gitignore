@@ -5,3 +5,6 @@ dist/
 playwright-report/
 test-results/
 .DS_Store
+
+# Design specs and plans: kept locally, not published.
+docs/superpowers/

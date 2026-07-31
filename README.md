@@ -101,11 +101,10 @@ pnpm --filter local-toolbar size         # presupuesto de bundle
 
 ## Documentación
 
-- **[Cómo funciona](docs/how-it-works.md)** — arquitectura interna, el problema
-  del mapeo DOM → source, y los tres problemas difíciles del sistema.
-- [Spec de diseño](docs/superpowers/specs/2026-07-30-tokens-and-core-overlay-design.md)
-  — las decisiones y la evidencia que las produjo.
-- [Plan de implementación](docs/superpowers/plans/2026-07-30-tokens-and-core-overlay.md)
+**[Cómo funciona](docs/how-it-works.md)** — arquitectura interna, el problema del
+mapeo DOM → source, y los tres problemas difíciles del sistema: la carrera del
+hover, el aislamiento del overlay, y por qué ningún color sólido sirve para el
+highlight.
 
 ## Estado
 

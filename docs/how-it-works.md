@@ -459,7 +459,5 @@ invertidos— no los habría detectado ninguna cantidad de revisión de código.
 
 ## Referencias
 
-- Spec de diseño: [`superpowers/specs/2026-07-30-tokens-and-core-overlay-design.md`](./superpowers/specs/2026-07-30-tokens-and-core-overlay-design.md)
-- Plan de implementación: [`superpowers/plans/2026-07-30-tokens-and-core-overlay.md`](./superpowers/plans/2026-07-30-tokens-and-core-overlay.md)
 - Referencia original: [aidenybai/react-grab](https://github.com/aidenybai/react-grab) (MIT)
-- Design system: proyecto `portfolio`, `src/index.css` y `src/styles/mixins.ts`
+- Motor de fiber: [bippy](https://github.com/aidenybai/bippy) (MIT)
