@@ -21,6 +21,8 @@ para enlazar el binario nativo.
 ## Probarlo
 
 ```bash
+git clone https://github.com/tobiasfacello/local-toolbar.git
+cd local-toolbar
 pnpm install
 pnpm --filter @local-toolbar/playground dev
 ```
@@ -40,10 +42,13 @@ por encima de cualquier elemento y copiá con <kbd>⌘C</kbd>.
 
 ## Instalarlo en otro proyecto
 
-Todavía no está publicado en npm. Se instala linkeando el paquete:
+Todavía no está publicado en npm, así que hay dos vías según tengas el repo
+clonado o no.
+
+### Con el repo clonado — recomendado
 
 ```bash
-# una sola vez, en este repo
+# una sola vez, en el repo
 pnpm --filter local-toolbar build
 
 # desde cualquier otro proyecto
@@ -51,9 +56,30 @@ pnpm add link:/ruta/a/local-toolbar/packages/core
 ```
 
 Queda declarado en el `package.json` del proyecto y apunta al source, así que
-cualquier cambio en el core se ve al instante sin re-empaquetar. Si preferís no
+cualquier cambio en el core se ve al instante sin re-instalar. Si preferís no
 tocar el `package.json`, `pnpm link /ruta/a/local-toolbar/packages/core` hace lo
 mismo de forma imperativa.
+
+### Directo desde GitHub — sin clonar
+
+Funciona, pero con fricción. El paquete vive en un subdirectorio del monorepo y
+`dist/` no está versionado, así que pnpm tiene que compilarlo al instalar — y
+pnpm 11 exige permiso explícito para eso, **con el commit exacto**:
+
+```yaml
+# pnpm-workspace.yaml del proyecto consumidor
+allowBuilds:
+  esbuild: true
+  "local-toolbar@https://codeload.github.com/tobiasfacello/local-toolbar/tar.gz/<sha>#path:packages/core": true
+```
+
+```bash
+pnpm add "github:tobiasfacello/local-toolbar#path:packages/core"
+```
+
+Corré el `pnpm add` primero sin el `allowBuilds`: el error te imprime el spec
+completo con el sha para copiar y pegar. Hay que actualizarlo en cada commit
+nuevo, así que esta vía sirve para probar, no para uso diario.
 
 > **`pnpm link --global <nombre>` no existe más.** No es un bug de instalación:
 > pnpm lo removió a propósito. En pnpm 11 el error lo dice explícito —
