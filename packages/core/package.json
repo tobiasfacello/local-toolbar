@@ -2,22 +2,29 @@
   "name": "local-toolbar",
   "version": "0.0.0",
   "description": "Copy any UI element, with its React source location, for your agent",
+  "keywords": ["agent", "context", "devtools", "overlay", "react", "source"],
   "license": "MIT",
   "type": "module",
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "browser": "./dist/index.global.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./dist/index.global.js": "./dist/index.global.js",
+    "./package.json": "./package.json"
   },
+  "files": ["dist", "README.md", "LICENSE"],
   "scripts": {
+    "build": "node scripts/build.mjs && tsc -p tsconfig.build.json",
+    "prepack": "pnpm run build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "size": "node scripts/check-bundle-size.mjs"
-  },
-  "dependencies": {
-    "@local-toolbar/tokens": "workspace:*",
-    "bippy": "^0.6.1",
-    "solid-js": "^1.9.14"
   },
   "peerDependencies": {
     "react": ">=17.0.0"
@@ -28,6 +35,9 @@
     }
   },
   "devDependencies": {
-    "esbuild": "^0.28.1"
+    "@local-toolbar/tokens": "workspace:*",
+    "bippy": "^0.6.1",
+    "esbuild": "^0.28.1",
+    "solid-js": "^1.9.14"
   }
 }

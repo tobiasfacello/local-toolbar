@@ -50,9 +50,15 @@ export const mountOverlay = (options: MountOptions = {}): (() => void) => {
 
 	installInstrumentation();
 	if (!isInstrumented()) {
-		console.warn(
-			'[local-toolbar] React instrumentation is not active. Import local-toolbar ' +
-				"before your app's entry point — after React mounts it has no effect.",
+		// Verified against a real app: basic grabbing still works here, because
+		// getFiberFromHostInstance reads the __reactFiber$ property off the DOM
+		// node and never consults the hook. What degrades is everything that
+		// needs the renderer — server frames and cross-version fallbacks. So this
+		// is a hint, not an error, and it must not claim the tool is broken.
+		console.info(
+			'[local-toolbar] React did not register with the DevTools hook, which means ' +
+				'local-toolbar loaded after React. Grabbing still works; source resolution ' +
+				'is less complete. To fix, make it the first static import of your entry file.',
 		);
 	}
 

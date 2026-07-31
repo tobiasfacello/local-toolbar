@@ -51,22 +51,22 @@ importers:
 
   packages/core:
     dependencies:
+      react:
+        specifier: '>=17.0.0'
+        version: 19.2.8
+    devDependencies:
       '@local-toolbar/tokens':
         specifier: workspace:*
         version: link:../tokens
       bippy:
         specifier: ^0.6.1
         version: 0.6.1(react@19.2.8)
-      react:
-        specifier: '>=17.0.0'
-        version: 19.2.8
-      solid-js:
-        specifier: ^1.9.14
-        version: 1.9.14
-    devDependencies:
       esbuild:
         specifier: ^0.28.1
         version: 0.28.1
+      solid-js:
+        specifier: ^1.9.14
+        version: 1.9.14
 
   packages/tokens: {}
 

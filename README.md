@@ -30,19 +30,42 @@ por encima de cualquier elemento y copiá con <kbd>⌘C</kbd>.
 | `F` | Alternar freeze |
 | `Escape` | Desactivar |
 
-## Usarlo en un proyecto
+## Instalarlo en otro proyecto
 
-**Vite** — al tope del entry, **antes** de los imports de React:
+Todavía no está publicado en npm. Se instala linkeando el paquete:
 
-```ts
-if (import.meta.env.DEV) {
-  import("local-toolbar");
-}
+```bash
+# una sola vez, en este repo
+pnpm --filter local-toolbar build
+
+# desde cualquier otro proyecto
+pnpm link /ruta/a/local-toolbar/packages/core
 ```
 
-El orden importa: bippy se instala en `__REACT_DEVTOOLS_GLOBAL_HOOK__`, que
-React lee una sola vez al montar. Si llega tarde no toma, y el core lo avisa en
-consola en vez de fallar callado.
+> `pnpm link --global` falla en pnpm 10.33 con *"Symlink path is the same as the
+> target path"*. Linkear por ruta funciona y tiene la misma ventaja: los cambios
+> en el core se ven al instante, sin re-empaquetar.
+
+Después, **como primer import estático** de tu entry:
+
+```ts
+import "local-toolbar";
+
+import { createRoot } from "react-dom/client";
+```
+
+El orden importa y la forma también. bippy se instala en
+`__REACT_DEVTOOLS_GLOBAL_HOOK__`, que React consulta al inicializarse. Un
+`await import("local-toolbar")` arriba de todo **no** alcanza: los imports
+estáticos de ESM se hoistean, así que `react-dom` se inicializa igual primero.
+
+Si llega tarde, el grab **sigue funcionando** — el fiber se lee del nodo DOM, no
+del hook — pero la resolución de source pierde cobertura, y el core lo dice en
+consola.
+
+Para producción, guardá el import con tu bundler (`import.meta.env.DEV`,
+`process.env.NODE_ENV`) o dejá que el propio paquete se desactive: no se monta
+si `NODE_ENV === "production"`.
 
 ## Estructura
 
