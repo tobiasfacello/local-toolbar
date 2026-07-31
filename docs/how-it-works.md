@@ -1,11 +1,12 @@
 # Cómo funciona local-toolbar
 
-> **Estado de este documento.** Describe el sistema **diseñado**, no código ya
-> escrito. El repo está en fase de spec y plan; todavía no hay implementación.
-> Cada afirmación técnica sobre React, bippy o el DOM está verificada contra el
-> código real de `react-grab` o contra las definiciones de tipos de `bippy@0.6.1`,
-> y las mediciones son reproducibles. Lo que aún no existe es el código propio.
-> Este documento se actualiza al implementar.
+> **Estado.** El core está implementado y verificado contra una app React 19
+> real: 80 tests unitarios en verde, typecheck limpio, y comprobación manual en
+> browser de que el texto copiado apunta a la línea correcta. Lo que falta son
+> los sub-proyectos 3, 4 y 5 (CLI, extensión, landing).
+>
+> Toda medición de este documento es reproducible; cada afirmación sobre React o
+> bippy está verificada contra código, no recordada.
 
 ---
 
@@ -132,19 +133,36 @@ Sí: React 19 te obliga a *ejecutar el componente y provocar un error* para
 averiguar en qué línea está. Es tan frágil como suena, y es exactamente la clase
 de cosa por la que se usa bippy en vez de reimplementarlo.
 
-### 5. Owner stack, no parent stack
+### 5. Owner chain, no render tree
 
 Hay dos cadenas distintas hacia arriba, y elegir mal arruina el output:
 
-| | Recorre | Devuelve |
-|---|---|---|
-| `getParentStack` | `.return` | **Todos** los ancestros del render tree, wrappers incluidos |
-| `getOwnerStack` | `_debugOwner` | Sólo los que **crearon** el JSX |
+| Cadena | Devuelve |
+|---|---|
+| `.return` (render tree) | **Todos** los ancestros, wrappers incluidos |
+| `_debugOwner` (owner chain) | Sólo los que **crearon** el JSX |
 
-Se usa `getOwnerStack`. La diferencia es concreta: si `LoginForm` renderiza
-`<Panel><form>...</form></Panel>`, entonces `Panel` es *ancestro* del form pero
-no lo *creó* — sólo renderizó `{children}`. Para un agente, `Panel` es ruido que
-lo aleja del archivo que hay que editar.
+Se usa `_debugOwner`. **Esto no es teórico: fue el primer bug real del
+proyecto.** La implementación inicial subía por `.return`, y contra el fixture
+copió esto:
+
+```txt
+[<a ...>Forgot your password?</a> in Panel (at App.tsx:27:4)]
+```
+
+`Panel` es un wrapper que sólo hace `return <section>{children}</section>`. Es
+ancestro del `<a>` en el render tree, pero no contiene ninguna línea que el
+usuario quiera editar — el `<a>` está escrito dentro de `LoginForm`. Un agente
+que reciba "Panel" abre el archivo equivocado.
+
+Corregido, el mismo hover devuelve:
+
+```txt
+[<a ...>Forgot your password?</a> in LoginForm (at App.tsx:27:4)]
+```
+
+Queda un fallback a `.return` para builds de producción y React &lt;18 sin el
+transform de JSX, donde la información de owner no existe.
 
 ### 6. Filtrado de rutas
 
@@ -281,11 +299,10 @@ actions/         efectos — reciben datos ya resueltos
   open-file.ts   abrir en el editor
   freeze.ts      captura de eventos
 
-ui/              chrome en Solid + canvas
+ui/              chrome
   draw.ts        el doble halo
-  canvas.tsx     highlight
-  label.tsx      label flotante
-  toolbar.tsx    toolbar de multi-selección
+  overlay-view.ts canvas, label y toolbar
+  styles.ts      el CSS del shadow root
 ```
 
 **Los límites importan.** `engine/` no importa nada de `ui/` y se testea en jsdom
@@ -295,6 +312,21 @@ acoplamiento.
 
 No es purismo: `engine/context.ts` concentra la dificultad real y va a crecer.
 Mantenerlo libre de dependencias de UI es lo que permite testearlo a fondo.
+
+### Solid sin JSX
+
+El chrome usa los signals de Solid — el estado del overlay es genuinamente
+reactivo — pero escribe al DOM directamente en vez de pasar por JSX.
+
+El motivo es concreto: el core se consume desde source dentro de apps React, y
+compilar dos dialectos de JSX en el mismo pipeline de Vite (el React del host y
+el Solid del overlay) exige coordinar `include`/`exclude` en ambos plugins. Es
+frágil y se rompe apenas alguien mueve un archivo. El chrome son tres elementos;
+JSX no compraba nada que justificara ese riesgo.
+
+Lo que sí se conserva es la razón por la que se eligió Solid: `createEffect` se
+encarga de que el label siga al elemento, el canvas repinte y la toolbar aparezca
+y desaparezca, sin una sola línea de sincronización manual.
 
 ### Por qué canvas para el highlight y DOM para el chrome
 
@@ -385,20 +417,43 @@ instrumentación no toma y el core lo dice en consola.
 
 ---
 
-## Presupuesto de peso
+## Peso
 
-Todo medido, nada estimado:
+Medido con esbuild sobre el bundle real (`pnpm --filter local-toolbar size`):
 
-| Pieza | gzip |
+```
+bundle: 40.8 KB raw, 15.4 KB gzip (budget 40.0 KB)
+```
+
+**15.4 KB gzip**, contra un presupuesto de 40 KB derivado de medir Solid (4.5 KB)
+y bippy (8.4 KB) por separado. El script falla el build si se pasa. Es un bundle
+exclusivo de desarrollo, pero el límite existe para que la extensión de browser
+—que lo inyecta en sitios ajenos— siga siendo viable.
+
+---
+
+## Verificación
+
+Lo que se ejecutó, y su resultado.
+
+**80 tests unitarios** (11 en tokens, 69 en core), typecheck limpio en los tres
+paquetes. La lógica difícil —resolución con cancelación, filtrado de nombres,
+clasificación de rutas, formato— se testea en jsdom sin montar UI.
+
+**Comprobación en browser** contra el fixture React 19, porque unit tests con
+fibers sintéticos no prueban que la resolución funcione contra React real:
+
+| Caso | Resultado |
 |---|---|
-| Solid (runtime reactivo completo) | 4.5 KB |
-| bippy + bippy/source | 8.4 KB |
-| Código propio (presupuesto) | ~27 KB |
-| **Total** | **< 40 KB** |
+| Link dentro de un wrapper | `in LoginForm (at App.tsx:27:4)` — la línea exacta del `<a>` |
+| Hermano de `.map()` | `in ListItem (key="b") (at App.tsx:12:8)` |
+| Otro hermano | `in ListItem (key="c")` — mismo JSX, distinguidos por key |
+| `ArrowUp` desde el `<li>` | `<ul> in App (at App.tsx:44:3)` |
+| `Escape` | El host vuelve a recibir sus propios clicks |
+| Aislamiento | Shadow root cerrado: `host.shadowRoot === null` |
 
-Un test falla el build si se pasa. Es un bundle exclusivo de desarrollo, pero el
-límite existe para que la extensión de browser —que lo inyecta en sitios
-ajenos— siga siendo viable.
+Los dos bugs que esta comprobación encontró —el owner chain y los halos
+invertidos— no los habría detectado ninguna cantidad de revisión de código.
 
 ---
 
