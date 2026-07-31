@@ -43,24 +43,57 @@ export interface MountOptions {
 	toggleKey?: string;
 }
 
+/**
+ * Installs instrumentation now, mounts the UI once there is a body to mount to.
+ *
+ * Loading before React is the whole point — bippy has to reach
+ * __REACT_DEVTOOLS_GLOBAL_HOOK__ before React reads it — and the documented way
+ * to guarantee that is a <script> in the document head. At that moment
+ * `document.body` is still null, so touching it throws and takes the entire
+ * overlay down before it renders anything.
+ *
+ * Splitting the two responsibilities is what makes both orderings work:
+ * instrumentation runs at import time, DOM work waits for the parser.
+ */
 export const mountOverlay = (options: MountOptions = {}): (() => void) => {
-	if (document.querySelector(`[${HOST_ATTRIBUTE}]`)) return () => {};
-
-	const toggleKey = options.toggleKey ?? 'a';
-
+	// Read before installing: bippy's check reports whether a renderer has
+	// registered, so asking afterwards cannot distinguish "we arrived first"
+	// from "React never showed up".
+	const arrivedLate = isInstrumented();
 	installInstrumentation();
-	if (!isInstrumented()) {
+
+	if (arrivedLate) {
 		// Verified against a real app: basic grabbing still works here, because
 		// getFiberFromHostInstance reads the __reactFiber$ property off the DOM
 		// node and never consults the hook. What degrades is everything that
 		// needs the renderer — server frames and cross-version fallbacks. So this
 		// is a hint, not an error, and it must not claim the tool is broken.
 		console.info(
-			'[local-toolbar] React did not register with the DevTools hook, which means ' +
-				'local-toolbar loaded after React. Grabbing still works; source resolution ' +
-				'is less complete. To fix, make it the first static import of your entry file.',
+			'[local-toolbar] React registered with the DevTools hook before local-toolbar ' +
+				'loaded. Grabbing still works; source resolution is less complete. To fix, ' +
+				'make it the first static import of your entry file.',
 		);
 	}
+
+	if (!document.body) {
+		let dispose = (): void => {};
+		const onReady = (): void => {
+			dispose = mountUi(options);
+		};
+		document.addEventListener('DOMContentLoaded', onReady, { once: true });
+		return () => {
+			document.removeEventListener('DOMContentLoaded', onReady);
+			dispose();
+		};
+	}
+
+	return mountUi(options);
+};
+
+const mountUi = (options: MountOptions): (() => void) => {
+	if (document.querySelector(`[${HOST_ATTRIBUTE}]`)) return () => {};
+
+	const toggleKey = options.toggleKey ?? 'a';
 
 	const host = document.createElement('div');
 	host.setAttribute(HOST_ATTRIBUTE, '');
