@@ -39,12 +39,18 @@ Todavía no está publicado en npm. Se instala linkeando el paquete:
 pnpm --filter local-toolbar build
 
 # desde cualquier otro proyecto
-pnpm link /ruta/a/local-toolbar/packages/core
+pnpm add link:/ruta/a/local-toolbar/packages/core
 ```
 
-> `pnpm link --global` falla en pnpm 10.33 con *"Symlink path is the same as the
-> target path"*. Linkear por ruta funciona y tiene la misma ventaja: los cambios
-> en el core se ven al instante, sin re-empaquetar.
+Queda declarado en el `package.json` del proyecto y apunta al source, así que
+cualquier cambio en el core se ve al instante sin re-empaquetar. Si preferís no
+tocar el `package.json`, `pnpm link /ruta/a/local-toolbar/packages/core` hace lo
+mismo de forma imperativa.
+
+> **No uses `pnpm link --global`.** Registra el paquete bien, pero consumirlo
+> falla con *"Symlink path is the same as the target path"*. Verificado en pnpm
+> 10.33.2 y 10.34.5, desde `/tmp` y desde el home — no es la versión ni la ruta.
+> Y pnpm 11 no es salida: requiere Node ≥ 22.13.
 
 Después, **como primer import estático** de tu entry:
 
