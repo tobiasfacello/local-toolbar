@@ -40,10 +40,22 @@ por encima de cualquier elemento y copiá con <kbd>⌘C</kbd>.
 | `F` | Alternar freeze |
 | `Escape` | Desactivar |
 
-## Instalarlo en otro proyecto
+## Usarlo en tus proyectos
 
-Todavía no está publicado en npm, así que hay dos vías según tengas el repo
-clonado o no.
+**La forma recomendada es la [extensión de Chrome](apps/extension/README.md)**:
+funciona en cualquier dev server local, carga antes que React, y no deja una
+sola línea en el repo del proyecto.
+
+```bash
+pnpm --filter local-toolbar build
+pnpm --filter @local-toolbar/extension build
+# chrome://extensions → Modo desarrollador → Cargar descomprimida → apps/extension/dist
+```
+
+## Instalarlo como dependencia
+
+Si en cambio querés que el overlay viaje con el proyecto, todavía no está
+publicado en npm, así que hay dos vías según tengas el repo clonado o no.
 
 ### Con el repo clonado — recomendado
 
@@ -135,6 +147,7 @@ Hay una implementación completa en
 ```
 packages/tokens/   el design system de portfolio como CSS + TS portable
 packages/core/     el overlay
+apps/extension/    extensión de Chrome: el overlay sin tocar el proyecto
 apps/playground/   fixture React 19 + Vite
 ```
 
@@ -155,6 +168,6 @@ highlight.
 
 ## Estado
 
-El core funciona: 80 tests, typecheck limpio, 15.4 KB gzip, y verificado contra
-una app React 19 real. Pendientes los sub-proyectos 3 a 5 — CLI de instalación,
-extensión de browser y landing.
+El core y la extensión funcionan: 87 tests, typecheck limpio, 15.5 KB gzip, y
+verificados contra dos apps React 19 reales — el playground y un portfolio con
+styled-components. Pendientes el CLI de instalación y la landing.

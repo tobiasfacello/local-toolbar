@@ -1,0 +1,14 @@
+{
+	"name": "@local-toolbar/extension",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"build": "node scripts/build.mjs",
+		"test": "vitest run"
+	},
+	"devDependencies": {
+		"local-toolbar": "workspace:*",
+		"vitest": "^2.1.8"
+	}
+}
