@@ -11,6 +11,23 @@ import { build } from 'esbuild';
  *
  * The result is a package with zero runtime dependencies.
  */
+/**
+ * Bundling third-party MIT code means carrying its copyright notices — the
+ * licence requires it, and minification strips them. Solid and bippy are both
+ * inlined into every output, so every output states so.
+ */
+const licenseBanner = `/**
+ * local-toolbar
+ * @license MIT
+ * Copyright (c) 2026 Tobias Facello
+ *
+ * This bundle includes the following MIT-licensed software:
+ *   Solid.js — Copyright (c) 2016-2025 Ryan Carniato
+ *   bippy    — Copyright (c) 2024 Aiden Bai
+ *
+ * Inspired by react-grab (https://github.com/aidenybai/react-grab), MIT.
+ */`;
+
 const shared = {
 	entryPoints: ['src/index.ts'],
 	bundle: true,
@@ -18,6 +35,8 @@ const shared = {
 	platform: 'browser',
 	target: ['es2022'],
 	define: { 'process.env.NODE_ENV': '"development"' },
+	banner: { js: licenseBanner },
+	legalComments: 'inline',
 	logLevel: 'info',
 };
 
