@@ -26,6 +26,29 @@ const toComponentFrames = (frames: StackFrame[]): ComponentFrame[] =>
 				: null,
 		}));
 
+/**
+ * Chooses the source location worth showing.
+ *
+ * `getSource` reports where the JSX was created, which is not always where the
+ * user wrote it. With styled-components — or any library that builds the host
+ * element on the caller's behalf — the creation site sits inside the library's
+ * bundle, producing locations like
+ * `node_modules/.vite/deps/styled-components.js:1273:180`. That is technically
+ * accurate and completely useless: the file cannot be edited and the line means
+ * nothing across rebuilds.
+ *
+ * When the primary source is not app code, the nearest app frame from the owner
+ * stack is used instead. It points at the component that rendered the element,
+ * which is the file the user actually wants to open.
+ */
+const pickAppSource = (
+	source: SourceLocation | null,
+	appFrames: ComponentFrame[],
+): SourceLocation | null => {
+	if (source && classifySourcePath(source.fileName) === 'app') return source;
+	return appFrames.find((frame) => frame.source)?.source ?? null;
+};
+
 const degraded = (element: Element): ResolvedContext => ({
 	element,
 	preview: previewElement(element),
@@ -62,14 +85,17 @@ export const createContextResolver = (deps: ResolverDeps) => {
 				deps.getOwnerStack(fiber),
 			]);
 			if (isStale()) return null;
-			if (!source) return degraded(element);
+
+			const appFrames = toComponentFrames(stack);
+			const effectiveSource = pickAppSource(source, appFrames);
+			if (!effectiveSource) return degraded(element);
 
 			return {
 				element,
 				preview: previewElement(element),
 				componentName: deps.nearestComponentName(fiber),
-				source,
-				stack: toComponentFrames(stack),
+				source: effectiveSource,
+				stack: appFrames,
 				listItemKey: deps.listItemKey(fiber),
 				degraded: false,
 			};

@@ -164,6 +164,34 @@ Corregido, el mismo hover devuelve:
 Queda un fallback a `.return` para builds de producción y React &lt;18 sin el
 transform de JSX, donde la información de owner no existe.
 
+### 5b. Cuando el source apunta a una librería
+
+Hay un caso que rompe la premisa de `getSource`: **librerías que construyen el
+elemento host por vos**. styled-components es el ejemplo canónico. El sitio de
+creación del JSX queda dentro del bundle de la librería:
+
+```txt
+in Profile (at node_modules/.vite/deps/styled-components.js:1273:180)
+```
+
+Técnicamente correcto, prácticamente inútil: ese archivo no se puede editar y la
+línea no significa nada entre rebuilds. Mirando el owner stack crudo se ve el
+patrón:
+
+```
+frame 0:  styled-components.js:1273:180                    ← lo que devuelve getSource
+frame 1:  /src/components/interior/ScrollSpy/index.tsx:102 ← lo que el usuario quiere
+```
+
+Por eso el source pasa por un filtro: si no es código de la app, se usa el
+primer frame del owner stack que sí lo sea. Sin esto, el overlay es inservible
+en cualquier proyecto que use CSS-in-JS.
+
+**Limitación conocida:** la simbolicación por source map a veces devuelve el
+basename (`index.tsx:20`) en lugar de la ruta completa. En proyectos con un
+`index.tsx` por componente eso es ambiguo. La línea es correcta; falta el
+directorio.
+
 ### 6. Filtrado de rutas
 
 Los frames que sobreviven se clasifican:

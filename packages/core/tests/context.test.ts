@@ -95,6 +95,41 @@ describe('createContextResolver', () => {
 		expect((await resolver.resolve(element()))?.degraded).toBe(true);
 	});
 
+	it('ignores a library source and uses the nearest app frame instead', async () => {
+		// Regression test from running against a real styled-components app.
+		// styled-components builds the host element on the caller's behalf, so
+		// getSource reports a location inside its own bundle — accurate and
+		// useless, since that file cannot be edited.
+		const resolver = createContextResolver(
+			deps({
+				getSource: async () => ({
+					fileName: 'http://localhost:5199/node_modules/.vite/deps/styled-components.js',
+					lineNumber: 1273,
+					columnNumber: 180,
+				}),
+				getOwnerStack: async () => [
+					{ functionName: 'Profile', fileName: 'src/components/Profile.tsx', lineNumber: 24 },
+				],
+			}),
+		);
+		const result = await resolver.resolve(element());
+		expect(result?.source?.fileName).toBe('src/components/Profile.tsx');
+		expect(result?.source?.lineNumber).toBe(24);
+		expect(result?.degraded).toBe(false);
+	});
+
+	it('degrades when neither the source nor any frame is app code', async () => {
+		const resolver = createContextResolver(
+			deps({
+				getSource: async () => ({ fileName: 'node_modules/.vite/deps/x.js', lineNumber: 1 }),
+				getOwnerStack: async () => [
+					{ functionName: 'Lib', fileName: 'node_modules/lib/index.js', lineNumber: 2 },
+				],
+			}),
+		);
+		expect((await resolver.resolve(element()))?.degraded).toBe(true);
+	});
+
 	it('drops stack frames pointing at dependencies or bundler output', async () => {
 		const resolver = createContextResolver(
 			deps({
