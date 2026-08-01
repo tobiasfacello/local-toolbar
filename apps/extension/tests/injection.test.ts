@@ -25,10 +25,24 @@ interface FakeChrome {
 	listener: Listener | null;
 	executeScript: ReturnType<typeof vi.fn>;
 	lastError: { message: string } | undefined;
+	store: Record<string, unknown>;
 }
 
-const loadServiceWorker = (executeScript: ReturnType<typeof vi.fn>): FakeChrome => {
-	const state: FakeChrome = { listener: null, executeScript, lastError: undefined };
+interface WorkerOverrides {
+	storage?: Record<string, unknown>;
+	fetch?: ReturnType<typeof vi.fn>;
+}
+
+const loadServiceWorker = (
+	executeScript: ReturnType<typeof vi.fn>,
+	overrides: WorkerOverrides = {},
+): FakeChrome => {
+	const state: FakeChrome = {
+		listener: null,
+		executeScript,
+		lastError: undefined,
+		store: overrides.storage ?? {},
+	};
 	const chrome = {
 		runtime: {
 			onMessage: {
@@ -38,17 +52,30 @@ const loadServiceWorker = (executeScript: ReturnType<typeof vi.fn>): FakeChrome 
 			},
 		},
 		scripting: { executeScript },
-		tabs: { onRemoved: { addListener: () => {} } },
+		storage: {
+			local: {
+				get: async (key: string) => ({ [key]: state.store[key] }),
+				set: async (bag: Record<string, unknown>) => {
+					Object.assign(state.store, bag);
+				},
+			},
+		},
+		tabs: {
+			onRemoved: { addListener: () => {} },
+			captureVisibleTab: async () => 'data:image/png;base64,AAAA',
+		},
 	};
 	// eslint-disable-next-line no-new-func
-	new Function('chrome', read('service-worker.js'))(chrome);
+	new Function('chrome', 'fetch', read('service-worker.js'))(chrome, overrides.fetch ?? fetch);
 	return state;
 };
 
 const send = (state: FakeChrome, message: unknown, tabId: number | undefined) =>
-	new Promise<{ error: string | null }>((resolvePromise) => {
-		state.listener?.(message, { tab: tabId === undefined ? undefined : { id: tabId } }, (reply) =>
-			resolvePromise(reply as { error: string | null }),
+	new Promise<{ error: string | null; result: unknown }>((resolvePromise) => {
+		state.listener?.(
+			message,
+			{ tab: tabId === undefined ? undefined : { id: tabId, windowId: 1 } },
+			(reply) => resolvePromise(reply as { error: string | null; result: unknown }),
 		);
 	});
 
@@ -90,10 +117,10 @@ describe('service worker', () => {
 		expect(reply.error).toBe('Cannot access contents of the page');
 	});
 
-	it('refuses when there is no tab to inject into', async () => {
+	it('refuses when there is no tab to act on', async () => {
 		const state = loadServiceWorker(executeScript);
 		const reply = await send(state, { type: 'inject-axe' }, undefined);
-		expect(reply.error).toBe('no tab to inject into');
+		expect(reply.error).toBe('no tab to act on');
 		expect(executeScript).not.toHaveBeenCalled();
 	});
 
@@ -124,6 +151,70 @@ describe('service worker', () => {
 
 		expect(executeScript.mock.calls.some((call) => 'files' in (call[0] as object))).toBe(true);
 	});
+
+	it('stores and reads comments through extension storage', async () => {
+		// Extension storage rather than the page's: it survives the host app
+		// clearing its own, and it is where pins have to come back from on reload.
+		const state = loadServiceWorker(executeScript);
+		await send(state, { type: 'storage', payload: { action: 'set', key: 'k', value: '[]' } }, 7);
+		const reply = await send(state, { type: 'storage', payload: { action: 'get', key: 'k' } }, 7);
+
+		expect(reply.result).toBe('[]');
+	});
+
+	it('answers null for a key that was never written', async () => {
+		const state = loadServiceWorker(executeScript);
+		const reply = await send(state, { type: 'storage', payload: { action: 'get', key: 'x' } }, 7);
+		expect(reply.result).toBe(null);
+	});
+
+	it('rejects an unknown storage action rather than silently doing nothing', async () => {
+		const state = loadServiceWorker(executeScript);
+		const reply = await send(state, { type: 'storage', payload: { action: 'drop' } }, 7);
+		expect(reply.error).toContain('unknown storage action');
+	});
+
+	it('pushes the sync to the daemon on loopback', async () => {
+		// The page cannot make this request: a strict `connect-src` governs the
+		// main world and would block it. The worker is not subject to it.
+		const fetchMock = vi.fn().mockResolvedValue({
+			ok: true,
+			json: async () => ({ ok: true, resolvedByAgent: [] }),
+		});
+		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
+		const payload = { origin: 'http://localhost:5173', comments: [] };
+		const reply = await send(state, { type: 'agent-sync', payload }, 7);
+
+		expect(reply.error).toBe(null);
+		expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:7331/comments');
+		expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'PUT' });
+	});
+
+	it('hands the daemon reply back, so agent-side resolutions reach the page', async () => {
+		// Dropping it would leave a pin the agent already finished sitting on the
+		// page forever.
+		const fetchMock = vi.fn().mockResolvedValue({
+			ok: true,
+			json: async () => ({ ok: true, resolvedByAgent: ['abc'] }),
+		});
+		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
+		const reply = await send(state, { type: 'agent-sync', payload: {} }, 7);
+
+		expect(reply.result).toEqual({ ok: true, resolvedByAgent: ['abc'] });
+	});
+
+	it('reports a daemon that answered badly instead of claiming success', async () => {
+		const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 500 });
+		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
+		const reply = await send(state, { type: 'agent-sync', payload: {} }, 7);
+		expect(reply.error).toBe('daemon answered 500');
+	});
+
+	it('refuses a capture with no rect rather than capturing the whole tab', async () => {
+		const state = loadServiceWorker(executeScript);
+		const reply = await send(state, { type: 'capture', payload: {} }, 7);
+		expect(reply.error).toContain('needs a rect');
+	});
 });
 
 /**
@@ -133,31 +224,44 @@ describe('service worker', () => {
  * it, and the first one to answer wins — so the second case would assert
  * against the first case's reply.
  */
-const mountBridge = (chrome: unknown) => {
-	const target = new EventTarget();
+const mountBridge = (
+	chrome: unknown,
+	request = 'local-toolbar:load-axe',
+	detail?: unknown,
+) => {
+	// The bridge marks documentElement so the main world can tell "no extension"
+	// from "the extension is thinking" without waiting out a timeout.
+	const marked = new Set<string>();
+	const target = Object.assign(new EventTarget(), {
+		documentElement: { setAttribute: (name: string) => marked.add(name) },
+		marked,
+	});
 	// eslint-disable-next-line no-new-func
 	new Function('chrome', 'document', read('bridge.js'))(chrome, target);
 
-	const reply = new Promise<string | null>((resolvePromise) => {
+	const reply = new Promise<{ error: string | null; result: unknown }>((resolvePromise) => {
 		target.addEventListener(
-			'local-toolbar:load-axe:done',
-			(event) => resolvePromise((event as CustomEvent).detail.error),
+			`${request}:done`,
+			(event) => resolvePromise((event as CustomEvent).detail),
 			{ once: true },
 		);
 	});
-	target.dispatchEvent(new CustomEvent('local-toolbar:load-axe'));
+	target.dispatchEvent(new CustomEvent(request, { detail }));
 	return reply;
 };
 
 describe('bridge', () => {
 	it('relays the request and reports the reply back to the page world', async () => {
 		const sendMessage = vi.fn((_message, callback: (reply: unknown) => void) =>
-			callback({ error: null }),
+			callback({ error: null, result: null }),
 		);
 
-		expect(await mountBridge({ runtime: { sendMessage, lastError: undefined } })).toBe(null);
+		const reply = await mountBridge({ runtime: { sendMessage, lastError: undefined } });
+		expect(reply.error).toBe(null);
 		expect(sendMessage).toHaveBeenCalledWith(
-			{ type: 'inject-axe' },
+			// CustomEvent normalises an absent detail to null, and axe injection
+			// takes no arguments anyway.
+			{ type: 'inject-axe', payload: null },
 			expect.any(Function),
 		);
 	});
@@ -172,6 +276,70 @@ describe('bridge', () => {
 			},
 		};
 
-		expect(await mountBridge(chrome)).toBe('Could not establish connection');
+		expect((await mountBridge(chrome)).error).toBe('Could not establish connection');
+	});
+
+	it('carries the payload and hands the result back', async () => {
+		const sendMessage = vi.fn((message: { payload: unknown }, cb: (reply: unknown) => void) =>
+			cb({ error: null, result: `saw ${JSON.stringify(message.payload)}` }),
+		);
+		const reply = await mountBridge(
+			{ runtime: { sendMessage, lastError: undefined } },
+			'local-toolbar:storage',
+			{ action: 'get', key: 'k' },
+		);
+
+		expect(reply.result).toBe('saw {"action":"get","key":"k"}');
+	});
+
+	it('answers rather than hanging when the extension context is gone', async () => {
+		// Reloading the extension invalidates this context while the page stays
+		// open. A thrown sendMessage with no reply would leave the overlay waiting
+		// on a promise that never settles.
+		const chrome = {
+			runtime: {
+				sendMessage: () => {
+					throw new Error('Extension context invalidated');
+				},
+				lastError: undefined,
+			},
+		};
+
+		expect((await mountBridge(chrome)).error).toBe('Extension context invalidated');
+	});
+
+	it('announces itself so the page can skip the bridge when there is none', async () => {
+		// Without this marker the overlay cannot distinguish a slow extension from
+		// an absent one, and every storage read on the npm path pays a full
+		// timeout to learn what the DOM already knows.
+		const sendMessage = vi.fn((_m: unknown, cb: (reply: unknown) => void) =>
+			cb({ error: null, result: null }),
+		);
+		const marked = new Set<string>();
+		const target = Object.assign(new EventTarget(), {
+			documentElement: { setAttribute: (name: string) => marked.add(name) },
+		});
+		// eslint-disable-next-line no-new-func
+		new Function('chrome', 'document', read('bridge.js'))(
+			{ runtime: { sendMessage, lastError: undefined } },
+			target,
+		);
+
+		expect(marked.has('data-local-toolbar-bridge')).toBe(true);
+	});
+
+	it('serves every channel the overlay depends on', async () => {
+		for (const request of [
+			'local-toolbar:load-axe',
+			'local-toolbar:agent-sync',
+			'local-toolbar:capture',
+			'local-toolbar:storage',
+		]) {
+			const sendMessage = vi.fn((_m: unknown, cb: (reply: unknown) => void) =>
+				cb({ error: null, result: null }),
+			);
+			await mountBridge({ runtime: { sendMessage, lastError: undefined } }, request);
+			expect(sendMessage).toHaveBeenCalled();
+		}
 	});
 });

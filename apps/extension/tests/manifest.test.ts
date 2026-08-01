@@ -46,6 +46,17 @@ describe('manifest', () => {
 		expect(manifest.host_permissions.every(isLocalHost)).toBe(true);
 	});
 
+	it('declares storage, which is where comments survive a reload', () => {
+		expect(manifest.permissions).toContain('storage');
+	});
+
+	it('asks for no permission beyond what the four capabilities need', () => {
+		// Every extra permission widens what a compromised content script could
+		// reach on a page it already has full access to. captureVisibleTab and the
+		// daemon fetch both ride on host_permissions, so neither adds one here.
+		expect(new Set(manifest.permissions)).toEqual(new Set(['scripting', 'storage']));
+	});
+
 	it('registers a service worker to perform the injection', () => {
 		expect(manifest.background?.service_worker).toBe('service-worker.js');
 	});
