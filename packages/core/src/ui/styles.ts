@@ -3,6 +3,16 @@
  * unbuilt, straight from source, in both Vite and vitest without a loader.
  */
 export const overlayCss = `
+/*
+ * The UA rule behind the \`hidden\` attribute is \`[hidden] { display: none }\`,
+ * which any author rule setting \`display\` outranks. Several elements here are
+ * \`display: flex\` or \`display: block\`, so without this they stay visible when
+ * hidden — the edit controls and the screenshot slot both did.
+ */
+[hidden] {
+  display: none !important;
+}
+
 .lt-canvas {
   position: fixed;
   inset: 0;
@@ -73,5 +83,298 @@ export const overlayCss = `
 
 .lt-toolbar-action:hover {
   background: var(--lt-neutral05);
+}
+
+/* ---------------------------------------------------------------- comments */
+
+.lt-pins {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2147483646;
+}
+
+.lt-pin {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  border: 1px solid var(--lt-halo-dark);
+  border-radius: var(--lt-radius-circle);
+  background: var(--lt-selection);
+  color: var(--lt-halo-dark);
+  font-family: var(--lt-font-mono);
+  font-size: var(--lt-font-size-caption);
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+  /* The pin sits on a page whose colours we do not know, so it carries both
+     halos: whichever one contrasts wins, the same trick the highlight uses. */
+  box-shadow: 0 0 0 1px var(--lt-halo-light), 0 2px 8px rgb(0 0 0 / 40%);
+  transition: transform var(--lt-duration-fast) var(--lt-ease-smooth-out);
+}
+
+.lt-pin:hover {
+  transform: scale(1.15);
+}
+
+/* An orphan has lost its element and is drawn at its last known position.
+   Hollow rather than hidden: the request is still real, only its anchor is not. */
+.lt-pin[data-orphan="true"] {
+  background: var(--lt-overlay-solid);
+  color: var(--lt-selection);
+  border-style: dashed;
+  border-color: var(--lt-selection);
+}
+
+.lt-panel {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 2147483647;
+  display: flex;
+  flex-direction: column;
+  gap: var(--lt-space-8);
+  width: 300px;
+  padding: var(--lt-space-12);
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-md);
+  background: var(--lt-overlay-solid);
+  color: var(--lt-text);
+  font-family: var(--lt-font-mono);
+  font-size: var(--lt-font-size-body-sm);
+  line-height: var(--lt-line-height-body-sm);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 45%);
+  pointer-events: auto;
+}
+
+.lt-panel[hidden] {
+  display: none;
+}
+
+.lt-panel-where {
+  color: var(--lt-selection);
+  font-size: var(--lt-font-size-caption);
+  line-height: var(--lt-line-height-caption);
+  overflow-wrap: anywhere;
+}
+
+.lt-panel-where[data-state="degraded"] {
+  color: var(--lt-secondary);
+  font-style: italic;
+}
+
+.lt-input {
+  min-height: 64px;
+  padding: var(--lt-space-8);
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-sm);
+  background: var(--lt-glass-bg);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+.lt-input::placeholder {
+  color: var(--lt-secondary);
+}
+
+.lt-input:focus-visible {
+  outline: 2px solid var(--lt-selection);
+  outline-offset: -1px;
+}
+
+.lt-row {
+  display: flex;
+  gap: var(--lt-space-8);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.lt-actions {
+  display: flex;
+  gap: var(--lt-space-4);
+  align-items: center;
+}
+
+.lt-icon-button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--lt-radius-sm);
+  background: none;
+  color: var(--lt-primary);
+  cursor: pointer;
+  transition: background var(--lt-duration-fast) var(--lt-ease-smooth-out);
+}
+
+.lt-icon-button:hover {
+  background: var(--lt-neutral05);
+  color: var(--lt-text);
+}
+
+.lt-icon-button:focus-visible {
+  outline: 2px solid var(--lt-selection);
+}
+
+.lt-icon-button svg {
+  width: 14px;
+  height: 14px;
+}
+
+.lt-button {
+  padding: var(--lt-space-4) var(--lt-space-12);
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-sm);
+  background: var(--lt-glass-bg);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background var(--lt-duration-fast) var(--lt-ease-smooth-out);
+}
+
+.lt-button:hover {
+  background: var(--lt-neutral05);
+}
+
+.lt-button[data-variant="primary"] {
+  border-color: var(--lt-selection);
+  background: var(--lt-selection);
+  color: var(--lt-halo-dark);
+}
+
+.lt-button[data-variant="danger"] {
+  border-color: #e5484d;
+  background: #e5484d;
+  color: #fff;
+}
+
+.lt-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lt-body {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lt-shot {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-sm);
+}
+
+.lt-menu {
+  position: absolute;
+  right: var(--lt-space-8);
+  top: var(--lt-space-32);
+  display: flex;
+  flex-direction: column;
+  min-width: 140px;
+  padding: var(--lt-space-4);
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-sm);
+  background: var(--lt-overlay-solid);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+}
+
+.lt-menu[hidden] {
+  display: none;
+}
+
+.lt-menu-item {
+  display: flex;
+  gap: var(--lt-space-8);
+  align-items: center;
+  padding: var(--lt-space-6) var(--lt-space-8);
+  border: 0;
+  border-radius: var(--lt-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lt-menu-item:hover {
+  background: var(--lt-neutral05);
+}
+
+.lt-menu-item[data-variant="danger"] {
+  color: #ff6369;
+}
+
+.lt-menu-item svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.lt-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 55%);
+  pointer-events: auto;
+}
+
+.lt-scrim[hidden] {
+  display: none;
+}
+
+.lt-modal {
+  width: 340px;
+  padding: var(--lt-space-20);
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-md);
+  background: var(--lt-overlay-solid);
+  color: var(--lt-text);
+  font-family: var(--lt-font-mono);
+  text-align: center;
+}
+
+.lt-modal-title {
+  margin: 0 0 var(--lt-space-4);
+  font-size: var(--lt-font-size-body-sm);
+  line-height: var(--lt-line-height-body-sm);
+}
+
+.lt-modal-note {
+  margin: 0 0 var(--lt-space-20);
+  color: var(--lt-secondary);
+  font-size: var(--lt-font-size-label);
+  line-height: var(--lt-line-height-label);
+}
+
+.lt-modal-actions {
+  display: flex;
+  gap: var(--lt-space-8);
+  justify-content: center;
+}
+`;
+
+/**
+ * Applied to the host document, not the shadow root.
+ *
+ * Comment mode has to change the cursor over the page's own elements, and a
+ * rule inside the shadow root cannot reach them. Swapping the cursor is also
+ * why this is a stylesheet rather than an element tracking the pointer: a
+ * follower would add a repaint on every `pointermove` to a page that is not
+ * ours.
+ */
+export const commentCursorCss = `
+[data-local-toolbar-commenting],
+[data-local-toolbar-commenting] * {
+  cursor: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyOCIgaGVpZ2h0PSIyOCIgdmlld0JveD0iMCAwIDI4IDI4Ij48ZyBmaWx0ZXI9InVybCgjcykiPjxwYXRoIGQ9Ik0zIDMuNWE4LjUgOC41IDAgMCAxIDguNS0uNWg1QTguNSA4LjUgMCAwIDEgMjUgMTEuNXY1YTguNSA4LjUgMCAwIDEtOC41IDguNWgtNWwtNiA0LjV2LTQuNUE4LjUgOC41IDAgMCAxIDMgMTYuNXoiIGZpbGw9IiNjMWVjMTMiIHN0cm9rZT0iIzAwMCIgc3Ryb2tlLXdpZHRoPSIxLjUiLz48L2c+PHBhdGggZD0iTTE0IDkuNXY5TTkuNSAxNGg5IiBzdHJva2U9IiMwMDAiIHN0cm9rZS13aWR0aD0iMi4yIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48ZGVmcz48ZmlsdGVyIGlkPSJzIj48ZmVEcm9wU2hhZG93IGR4PSIwIiBkeT0iMSIgc3RkRGV2aWF0aW9uPSIxIiBmbG9vZC1vcGFjaXR5PSIuNCIvPjwvZmlsdGVyPjwvZGVmcz48L3N2Zz4=") 4 4, crosshair !important;
 }
 `;

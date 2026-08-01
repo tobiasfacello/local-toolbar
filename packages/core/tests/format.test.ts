@@ -132,3 +132,56 @@ describe('formatFinding', () => {
 		expect(formatFindings([base, { ...base, id: 'b' }]).split('\n')).toHaveLength(4);
 	});
 });
+
+describe('formatComment', () => {
+	const comment = {
+		id: 'c1',
+		body: 'Reemplazar el tamaño del font-size',
+		status: 'open' as const,
+		createdAt: 1,
+		updatedAt: 1,
+		url: 'http://localhost:5173/about',
+		selector: '#main > h2:nth-of-type(1)',
+		rect: { x: 0, y: 0, width: 10, height: 10 },
+		viewport: { width: 1440, height: 900 },
+		location: {
+			componentName: 'About',
+			source: { fileName: 'src/About.tsx', lineNumber: 24, columnNumber: 6 },
+			listItemKey: null,
+		},
+		preview: '<h2 class="title">Sobre mí</h2>',
+		screenshot: null,
+	};
+
+	it('renders the same location line a pick and a finding produce', async () => {
+		// One line shape for all three, so an agent parses one format regardless
+		// of which surface produced it. The bridge holds a copy of this, pinned by
+		// its own test.
+		const { formatComment } = await import('../src/engine/format.js');
+		expect(formatComment(comment)).toBe(
+			'[<h2 class="title">Sobre mí</h2> in About (at src/About.tsx:24:6)]\n' +
+				'  comment — Reemplazar el tamaño del font-size',
+		);
+	});
+
+	it('admits a missing source rather than inventing one', async () => {
+		const { formatComment } = await import('../src/engine/format.js');
+		expect(formatComment({ ...comment, location: null })).toContain(
+			'no React source available',
+		);
+	});
+
+	it('indents continuation lines so a multi-line body stays one entry', async () => {
+		const { formatComment } = await import('../src/engine/format.js');
+		expect(formatComment({ ...comment, body: 'first\nsecond' })).toBe(
+			'[<h2 class="title">Sobre mí</h2> in About (at src/About.tsx:24:6)]\n' +
+				'  comment — first\n  second',
+		);
+	});
+
+	it('keeps the list key when the element came from a map', async () => {
+		const { formatComment } = await import('../src/engine/format.js');
+		const keyed = { ...comment, location: { ...comment.location, listItemKey: 'b' } };
+		expect(formatComment(keyed)).toContain('in About (key="b")');
+	});
+});

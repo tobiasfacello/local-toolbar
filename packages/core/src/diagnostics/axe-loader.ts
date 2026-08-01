@@ -1,16 +1,7 @@
+import { requestViaBridge } from '../bridge.js';
 import type { AxeLike } from './a11y.js';
 
 const REQUEST = 'local-toolbar:load-axe';
-const RESPONSE = 'local-toolbar:load-axe:done';
-
-/**
- * How long to wait for the extension bridge before concluding it is not there.
- *
- * The bridge answers in a round trip to the service worker, which is fast. This
- * budget only has to be longer than that and short enough that the fallback
- * still feels immediate when no extension is installed.
- */
-const BRIDGE_TIMEOUT_MS = 3000;
 
 declare global {
 	interface Window {
@@ -25,31 +16,11 @@ declare global {
  * success is not the same as the library being usable, and a caller that
  * believed the former would then read `undefined`.
  */
-const loadViaExtension = (): Promise<AxeLike> =>
-	new Promise((resolve, reject) => {
-		const timer = setTimeout(() => {
-			document.removeEventListener(RESPONSE, onDone as EventListener);
-			reject(new Error('no extension bridge answered'));
-		}, BRIDGE_TIMEOUT_MS);
-
-		function onDone(event: Event): void {
-			clearTimeout(timer);
-			document.removeEventListener(RESPONSE, onDone as EventListener);
-			const error = (event as CustomEvent<{ error: string | null }>).detail?.error;
-			if (error) {
-				reject(new Error(error));
-				return;
-			}
-			if (!window.axe) {
-				reject(new Error('the bridge reported success but axe is not present'));
-				return;
-			}
-			resolve(window.axe);
-		}
-
-		document.addEventListener(RESPONSE, onDone as EventListener, { once: true });
-		document.dispatchEvent(new CustomEvent(REQUEST));
-	});
+const loadViaExtension = async (): Promise<AxeLike> => {
+	await requestViaBridge(REQUEST);
+	if (!window.axe) throw new Error('the bridge reported success but axe is not present');
+	return window.axe;
+};
 
 /**
  * Obtains axe from whichever channel this install has.

@@ -1,10 +1,16 @@
 import { buildTokensCss } from '@local-toolbar/tokens';
 import type { Fiber } from 'bippy';
 import { getOwnerStack, getSource } from 'bippy/source';
-import { createRoot } from 'solid-js';
+import { createEffect, createRoot } from 'solid-js';
 import { copyContexts, copyFindings } from './actions/copy.js';
 import { createEventFreeze } from './actions/freeze.js';
 import { openInEditor } from './actions/open-file.js';
+import { createComment, documentRect } from './comments/create.js';
+import { createPersistence } from './comments/persistence.js';
+import { createCommentSession } from './comments/session.js';
+import { createCommentStore, type CommentStore } from './comments/store.js';
+import { captureElement, createAgentTransport } from './comments/transport.js';
+import { watchAnchors } from './comments/watch.js';
 import { createA11yTool } from './diagnostics/a11y.js';
 import { loadAxe } from './diagnostics/axe-loader.js';
 import { resolveFindings } from './diagnostics/resolve.js';
@@ -21,10 +27,27 @@ import { hitTest } from './engine/hit-test.js';
 import { createTreeCursor } from './engine/tree-cursor.js';
 import type { SourceLocation } from './engine/types.js';
 import { createStore } from './store.js';
+import { createCommentsView } from './ui/comments-view.js';
 import { createOverlayView } from './ui/overlay-view.js';
-import { overlayCss } from './ui/styles.js';
+import { commentCursorCss, overlayCss } from './ui/styles.js';
 
 const HOST_ATTRIBUTE = 'data-local-toolbar';
+const COMMENTING_ATTRIBUTE = 'data-local-toolbar-commenting';
+
+/**
+ * Whether a keystroke belongs to whatever the user is typing into.
+ *
+ * Comment mode is on a bare `C`, which is also a letter people type. Claiming
+ * it while the caret is in the host app's search box would make the page feel
+ * broken, so the shortcut yields to anything editable.
+ */
+const isTyping = (target: EventTarget | null): boolean => {
+	const element = target as HTMLElement | null;
+	if (!element || typeof element.closest !== 'function') return false;
+	return Boolean(
+		element.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]'),
+	);
+};
 
 /**
  * Keeps a throw inside a listener from reaching the host application.
@@ -109,8 +132,26 @@ const mountUi = (options: MountOptions): (() => void) => {
 	shadow.append(sheet);
 	document.body.append(host);
 
+	// The cursor swap has to reach the host page's own elements, which a rule
+	// inside the shadow root cannot. This is the one style that lives outside.
+	// A marker of its own: HOST_ATTRIBUTE identifies the one overlay host, and
+	// the mount guard counts on it matching exactly one element.
+	const cursorSheet = document.createElement('style');
+	cursorSheet.setAttribute('data-local-toolbar-cursor', '');
+	cursorSheet.textContent = commentCursorCss;
+	document.head.append(cursorSheet);
+
 	const store = createStore();
 	const findings = createFindingsStore();
+	// Late-bound on purpose: the transport reports back what the agent resolved,
+	// and the store is what applies it, so each needs the other.
+	let commentsRef: CommentStore | null = null;
+	const comments = createCommentStore(
+		createPersistence(),
+		createAgentTransport((ids) => commentsRef?.resolveMany(ids, Date.now())),
+	);
+	commentsRef = comments;
+	const session = createCommentSession();
 	const cursor = createTreeCursor();
 	const freeze = createEventFreeze();
 	const resolverDeps = {
@@ -132,8 +173,19 @@ const mountUi = (options: MountOptions): (() => void) => {
 		});
 	};
 
+	/**
+	 * Comment mode reuses the inspector's highlight on purpose.
+	 *
+	 * The recording singles this out as what the Vercel toolbar lacks: pointing
+	 * at text there marks the text, not the element that contains it. Running
+	 * comment targeting through the same hit test means a comment lands on the
+	 * same DOM element the inspector would have picked — and arrives with the
+	 * same resolved `file:line`, which is the part an agent can act on.
+	 */
+	const pointing = (): boolean => session.mode() === 'pointing';
+
 	const onPointerMove = guard((event: PointerEvent) => {
-		if (!store.active() || store.frozen()) return;
+		if (!pointing() && (!store.active() || store.frozen())) return;
 		const element = hitTest(event.clientX, event.clientY, host);
 		if (element && element !== store.hovered()) {
 			cursor.enter(element);
@@ -173,7 +225,82 @@ const mountUi = (options: MountOptions): (() => void) => {
 		);
 	};
 
+	/**
+	 * Turns a draft into a stored comment.
+	 *
+	 * The screenshot is captured before the record is written and awaited, rather
+	 * than attached later: a capture taken after the panel closed would show the
+	 * page in a different state than the one being commented on. When no channel
+	 * can produce one it stays null, and the `file:line` carries the comment.
+	 */
+	const submitComment = async (body: string): Promise<void> => {
+		const draft = session.draft();
+		if (!draft) return;
+		const screenshot = await captureElement(documentRect(draft.element));
+		const comment = createComment({
+			body,
+			element: draft.element,
+			context: store.context(),
+			screenshot,
+			url: location.href,
+			now: Date.now(),
+			id: crypto.randomUUID(),
+		});
+		comments.add(comment, draft.element);
+		// Straight back to pointing: leaving a run of comments in one pass is the
+		// normal case, and forcing a re-press of C between each would fight it.
+		session.point();
+	};
+
+	const copyCommentLink = (id: string): void => {
+		const comment = comments.byId(id);
+		if (!comment) return;
+		const link = `${comment.url}#local-toolbar-comment=${comment.id}`;
+		void navigator.clipboard?.writeText(link).catch(() => {
+			console.info(`[local-toolbar] ${link}`);
+		});
+	};
+
+	const setCommenting = (on: boolean): void => {
+		if (on) document.documentElement.setAttribute(COMMENTING_ATTRIBUTE, '');
+		else document.documentElement.removeAttribute(COMMENTING_ATTRIBUTE);
+	};
+
 	const onKeyDown = guard((event: KeyboardEvent) => {
+		// Escape unwinds the comment flow one level at a time before anything else
+		// looks at the key, so it can never skip past an open draft.
+		if (event.key === 'Escape' && session.mode() !== 'off') {
+			event.preventDefault();
+			event.stopPropagation();
+			session.escape();
+			if (session.mode() === 'off') {
+				store.setHovered(null);
+				store.setContext(null);
+			}
+			return;
+		}
+
+		if (
+			(event.key === 'c' || event.key === 'C') &&
+			!event.metaKey &&
+			!event.ctrlKey &&
+			!event.altKey &&
+			!isTyping(event.target)
+		) {
+			event.preventDefault();
+			if (session.mode() === 'off') {
+				session.point();
+			} else {
+				session.off();
+				store.setHovered(null);
+				store.setContext(null);
+			}
+			return;
+		}
+
+		// While the comment flow owns the page, the inspector's keys are not live.
+		if (session.capturing()) return;
+
 		if (event.altKey && event.key.toLowerCase() === toggleKey) {
 			event.preventDefault();
 			const next = !store.active();
@@ -237,6 +364,34 @@ const mountUi = (options: MountOptions): (() => void) => {
 	});
 
 	const onClick = guard((event: MouseEvent) => {
+		// A click on our own chrome retargets to the host element, so it would
+		// otherwise read as a click on the page underneath it.
+		if (event.composedPath().includes(host)) return;
+
+		if (pointing()) {
+			event.preventDefault();
+			event.stopPropagation();
+			const element = hitTest(event.clientX, event.clientY, host);
+			if (!element) return;
+			// Resolve from the element actually clicked rather than trusting the
+			// last hover. They are normally the same, but a click with no preceding
+			// pointermove — a tap, a synthetic click — would otherwise attach the
+			// previous element's file:line, which is the one error this tool must
+			// never make.
+			if (element !== store.hovered()) focus(element);
+			session.compose(element);
+			return;
+		}
+
+		// Any click outside the panels dismisses them rather than reaching the
+		// page: a stray click that navigates away would lose an unsent draft.
+		if (session.capturing()) {
+			event.preventDefault();
+			event.stopPropagation();
+			session.escape();
+			return;
+		}
+
 		if (!store.active()) return;
 		event.preventDefault();
 		event.stopPropagation();
@@ -259,16 +414,39 @@ const mountUi = (options: MountOptions): (() => void) => {
 			onCopy: () => void copyContexts(store.selection()),
 			onClear: () => store.clearSelection(),
 		});
+		createCommentsView(comments, session, shadow, {
+			onSubmit: (body) => void submitComment(body),
+			onSaveEdit: (id, body) => comments.edit(id, body, Date.now()),
+			onResolve: (id) => {
+				comments.setStatus(id, 'resolved', Date.now());
+				session.point();
+			},
+			onCopyLink: copyCommentLink,
+			onConfirmDelete: (id) => {
+				comments.remove(id);
+				session.point();
+			},
+		});
+		createEffect(() => setCommenting(session.mode() !== 'off'));
 		disposeView = dispose;
 	});
 
+	void comments.load();
+	// The overlay mounts before React renders, so the load-time anchoring pass
+	// necessarily runs against an empty tree. This is what actually places the
+	// pins — and keeps placing them across client-side navigations.
+	const anchorWatcher = watchAnchors(() => comments.reanchor());
+
 	return () => {
+		anchorWatcher.stop();
 		document.removeEventListener('pointermove', onPointerMove);
 		document.removeEventListener('keydown', onKeyDown, { capture: true });
 		document.removeEventListener('click', onClick, { capture: true });
 		resolver.cancel();
 		freeze.release();
+		setCommenting(false);
 		disposeView();
+		cursorSheet.remove();
 		host.remove();
 	};
 };

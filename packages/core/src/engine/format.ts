@@ -1,3 +1,4 @@
+import type { Comment } from '../comments/types.js';
 import type { Finding } from '../diagnostics/types.js';
 import { normalizeFilePath } from './paths.js';
 import type { ResolvedContext, SourceLocation } from './types.js';
@@ -12,13 +13,27 @@ const formatSource = (source: SourceLocation): string => {
 };
 
 /**
+ * Everything the location line needs, from a live pick or a stored comment.
+ *
+ * Named separately because a `Comment` survives serialisation and so cannot
+ * hold the live `Element` a `ResolvedContext` carries — but both have to render
+ * to the identical line, or an agent ends up parsing two formats.
+ */
+export interface LocationParts {
+	preview: string;
+	componentName: string | null;
+	source: SourceLocation | null;
+	listItemKey: string | null;
+}
+
+/**
  * Renders one pick as the line an agent receives.
  *
  * The degraded branch says so out loud instead of emitting a location it does
  * not have — a plausible-looking wrong path is worse than an admitted gap,
  * because the agent will confidently edit the wrong file.
  */
-export const formatContext = (context: ResolvedContext): string => {
+export const formatContext = (context: LocationParts): string => {
 	if (!context.componentName || !context.source) {
 		return `[${context.preview} — no React source available]`;
 	}
@@ -54,3 +69,30 @@ export const formatFinding = (finding: Finding): string => {
 
 export const formatFindings = (findings: Finding[]): string =>
 	findings.map(formatFinding).join('\n');
+
+/**
+ * Renders a comment for the agent that will act on it.
+ *
+ * Same location line as a pick and a finding, with the request hanging off it:
+ *
+ * ```
+ * [<h2 class="title">Sobre mí</h2> in About (at src/About.tsx:24:6)]
+ *   comment — Reemplazar el tamaño del font-size
+ * ```
+ *
+ * The body is indented to match, including its continuation lines, so a
+ * multi-line request cannot be mistaken for the start of the next comment.
+ */
+export const formatComment = (comment: Comment): string => {
+	const location = formatContext({
+		preview: comment.preview,
+		componentName: comment.location?.componentName ?? null,
+		source: comment.location?.source ?? null,
+		listItemKey: comment.location?.listItemKey ?? null,
+	});
+	const body = comment.body.split('\n').join('\n  ');
+	return `${location}\n  comment — ${body}`;
+};
+
+export const formatComments = (comments: Comment[]): string =>
+	comments.map(formatComment).join('\n');
