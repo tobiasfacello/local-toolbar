@@ -38,7 +38,54 @@ por encima de cualquier elemento y copiá con <kbd>⌘C</kbd>.
 | `Shift` + click | Agregar o quitar de la multi-selección |
 | Click | Abrir en el editor |
 | `F` | Alternar freeze |
-| `Escape` | Desactivar |
+| `A` | Correr el audit de accesibilidad |
+| `⌘⇧C` | Copiar los hallazgos del audit |
+| `C` | Modo comentario |
+| `Escape` | Cerrar lo que esté abierto, un nivel por vez |
+
+## Comentarle a tu agente sobre la página
+
+<kbd>C</kbd> cambia el cursor y arma un comentario sobre el elemento que
+señales. Al enviarlo queda un pin anclado al DOM, que sobrevive al reload y se
+re-ancla solo cuando la app vuelve a renderizar.
+
+Lo que hace que valga más que un mensaje suelto es lo que viaja con él:
+
+```txt
+[<img class="hero" src="data:image/gif;base64,…" /> in MissingAlt (at App.tsx:40:8)]
+  comment — Falta el alt de esta imagen
+```
+
+Para que un agente los lea, levantá el puente y agregalo a tu `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "local-toolbar": {
+      "command": "node",
+      "args": ["/ruta/a/local-toolbar/apps/bridge/bin/cli.js", "mcp"]
+    }
+  }
+}
+```
+
+Expone tres herramientas: `list_comments`, `get_comment` y `resolve_comment`.
+Cuando el agente resuelve uno, el pin desaparece de la página en el próximo
+sync — el navegador sigue siendo la fuente de verdad y aprende la resolución
+por la respuesta del sync.
+
+Si preferís no usar MCP, el mismo proceso sirve HTTP en `127.0.0.1:7331`:
+
+```bash
+node apps/bridge/bin/cli.js          # sólo HTTP
+curl -s http://127.0.0.1:7331/comments
+```
+
+Los comentarios viven en `chrome.storage.local` con la extensión, o en
+`localStorage` por el camino npm. El screenshot del elemento sólo lo puede
+capturar la extensión — `captureVisibleTab` devuelve lo que el compositor
+dibujó, mientras que las librerías DOM-a-canvas reimplementan el layout y fallan
+justo en gradientes, `backdrop-filter` y fuentes web.
 
 ## Usarlo en tus proyectos
 
@@ -148,6 +195,7 @@ Hay una implementación completa en
 packages/tokens/   el design system de portfolio como CSS + TS portable
 packages/core/     el overlay
 apps/extension/    extensión de Chrome: el overlay sin tocar el proyecto
+apps/bridge/       puente HTTP + MCP entre los comentarios y el agente
 apps/playground/   fixture React 19 + Vite
 ```
 
@@ -168,6 +216,11 @@ highlight.
 
 ## Estado
 
-El core y la extensión funcionan: 87 tests, typecheck limpio, 15.5 KB gzip, y
-verificados contra dos apps React 19 reales — el playground y un portfolio con
-styled-components. Pendientes el CLI de instalación y la landing.
+El core, la extensión y el puente funcionan: 234 tests, typecheck limpio,
+23.0 KB gzip, y verificados contra dos apps React 19 reales — el playground y un
+portfolio con styled-components. El ciclo completo de comentarios está probado
+punta a punta: dejar uno en el navegador, leerlo desde una instancia de Claude
+Code por MCP, resolverlo, y ver el pin desaparecer de la página.
+
+Pendientes: `Open Graph`, el panel de shortcuts, `Disable for Session` /
+`Disable on <dominio>`, el CLI de instalación y la landing.
