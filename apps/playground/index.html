@@ -4,6 +4,15 @@
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 		<title>local-toolbar playground</title>
+
+		<!--
+			Fixture for the Open Graph tool, wrong on purpose in the two ways that
+			matter: a relative og:image, which resolves here and nowhere else, and
+			no og:description or twitter:card at all.
+		-->
+		<meta property="og:title" content="local-toolbar playground" />
+		<meta property="og:image" content="/og.png" />
+		<meta property="og:url" content="http://localhost:5173/" />
 	</head>
 	<body>
 		<div id="root"></div>

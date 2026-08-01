@@ -1,7 +1,7 @@
 import { buildTokensCss } from '@local-toolbar/tokens';
 import type { Fiber } from 'bippy';
 import { getOwnerStack, getSource } from 'bippy/source';
-import { createEffect, createRoot } from 'solid-js';
+import { createEffect, createRoot, createSignal } from 'solid-js';
 import { copyContexts, copyFindings } from './actions/copy.js';
 import { createEventFreeze } from './actions/freeze.js';
 import { openInEditor } from './actions/open-file.js';
@@ -26,10 +26,20 @@ import {
 import { hitTest } from './engine/hit-test.js';
 import { createTreeCursor } from './engine/tree-cursor.js';
 import type { SourceLocation } from './engine/types.js';
+import {
+	createOpenGraphTool,
+	readCard,
+	type OpenGraphCard,
+} from './diagnostics/open-graph.js';
+import { createSettings } from './settings.js';
 import { createStore } from './store.js';
 import { createCommentsView } from './ui/comments-view.js';
 import { createOverlayView } from './ui/overlay-view.js';
+import { createPanelsView, type Panel } from './ui/panels-view.js';
 import { commentCursorCss, overlayCss } from './ui/styles.js';
+
+/** How long a "switched off" message stays before it stops being useful. */
+const TOAST_MS = 4000;
 
 const HOST_ATTRIBUTE = 'data-local-toolbar';
 const COMMENTING_ATTRIBUTE = 'data-local-toolbar-commenting';
@@ -154,6 +164,11 @@ const mountUi = (options: MountOptions): (() => void) => {
 	const session = createCommentSession();
 	const cursor = createTreeCursor();
 	const freeze = createEventFreeze();
+	const settings = createSettings();
+	const [panel, setPanel] = createSignal<Panel>('none');
+	const [card, setCard] = createSignal<OpenGraphCard | null>(null);
+	const [toast, setToast] = createSignal<string | null>(null);
+	let toastTimer = 0;
 	const resolverDeps = {
 		fiberForElement,
 		nearestComponentName,
@@ -266,7 +281,114 @@ const mountUi = (options: MountOptions): (() => void) => {
 		else document.documentElement.removeAttribute(COMMENTING_ATTRIBUTE);
 	};
 
+	/**
+	 * Puts the overlay back to rest.
+	 *
+	 * Called before anything that takes the toolbar away — hiding it, switching
+	 * it off — because leaving comment mode on with no chrome to escape from
+	 * would strand the page with a changed cursor and swallowed clicks.
+	 */
+	const standDown = (): void => {
+		session.off();
+		store.setActive(false);
+		store.setHovered(null);
+		store.setContext(null);
+		setPanel('none');
+		resolver.cancel();
+		freeze.release();
+	};
+
+	const announce = (message: string): void => {
+		setToast(message);
+		window.clearTimeout(toastTimer);
+		toastTimer = window.setTimeout(() => setToast(null), TOAST_MS);
+	};
+
+	const disableFor = (scope: 'session' | 'origin'): void => {
+		standDown();
+		if (scope === 'session') settings.disableForSession();
+		else settings.disableForOrigin();
+		announce(
+			scope === 'session'
+				? 'local-toolbar apagada en esta sesión — Alt+Shift+L para volver'
+				: `local-toolbar apagada en ${location.host} — Alt+Shift+L para volver`,
+		);
+	};
+
+	const openGraph = createOpenGraphTool();
+
+	/**
+	 * Reads the card and its problems in one pass.
+	 *
+	 * The findings go through the same store as the accessibility audit, so
+	 * ⌘⇧C copies them in the format an agent already parses. The panel is the
+	 * human-facing half of the same data.
+	 */
+	const inspectOpenGraph = async (): Promise<void> => {
+		findings.clearKind('open-graph');
+		setCard(readCard());
+		await openGraph.start((batch) => findings.merge(batch));
+		findings.setActiveKind('open-graph');
+		setPanel('open-graph');
+		await resolveFindings(
+			findings.findings().filter((finding) => finding.kind === 'open-graph'),
+			(element) => resolveContext(element, resolverDeps),
+			(id, context) => findings.attachContext(id, context),
+		);
+	};
+
 	const onKeyDown = guard((event: KeyboardEvent) => {
+		// The one key that works while switched off. Without a way back that does
+		// not depend on the toolbar being awake, "disable on this origin" would be
+		// a one-way door — the flag lives in storage the user has no reason to know
+		// about.
+		if (event.altKey && event.shiftKey && event.key.toLowerCase() === 'l') {
+			event.preventDefault();
+			settings.enable();
+			settings.setHidden(false);
+			announce('local-toolbar habilitada');
+			return;
+		}
+
+		if (!settings.available()) return;
+
+		// Hiding is not disabling: the shortcuts keep working, the chrome does not
+		// draw. It is the "get this out of my screenshot" key.
+		if ((event.metaKey || event.ctrlKey) && event.key === '.') {
+			event.preventDefault();
+			const next = !settings.hidden();
+			if (next) standDown();
+			settings.setHidden(next);
+			announce(next ? 'toolbar escondida — ⌘. para mostrarla' : 'toolbar visible');
+			return;
+		}
+
+		// Escape closes a sheet before the comment flow looks at it: a sheet is
+		// what is on top, so it is what a person means to dismiss.
+		if (event.key === 'Escape' && panel() !== 'none') {
+			event.preventDefault();
+			event.stopPropagation();
+			setPanel('none');
+			return;
+		}
+
+		if (!isTyping(event.target) && !event.metaKey && !event.ctrlKey && !event.altKey) {
+			// Both spellings: `?` needs Shift, and whether the browser reports the
+			// shifted character or the unshifted key depends on the layout. Binding
+			// only one makes the help unreachable on the other.
+			if (event.key === '?' || (event.key === '/' && event.shiftKey)) {
+				event.preventDefault();
+				setPanel(panel() === 'shortcuts' ? 'none' : 'shortcuts');
+				return;
+			}
+			if (event.key === 'o' || event.key === 'O') {
+				event.preventDefault();
+				if (panel() === 'open-graph') setPanel('none');
+				else void inspectOpenGraph();
+				return;
+			}
+		}
+
 		// Escape unwinds the comment flow one level at a time before anything else
 		// looks at the key, so it can never skip past an open draft.
 		if (event.key === 'Escape' && session.mode() !== 'off') {
@@ -289,6 +411,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 		) {
 			event.preventDefault();
 			if (session.mode() === 'off') {
+				// Starting an interactive mode while the chrome is hidden would leave
+				// the cursor changed with nothing on screen to explain it. Asking for
+				// the mode is asking for the toolbar back.
+				if (settings.hidden()) settings.setHidden(false);
 				session.point();
 			} else {
 				session.off();
@@ -414,6 +540,22 @@ const mountUi = (options: MountOptions): (() => void) => {
 			onCopy: () => void copyContexts(store.selection()),
 			onClear: () => store.clearSelection(),
 		});
+		createPanelsView(
+			{
+				panel,
+				close: () => setPanel('none'),
+				card,
+				findings: () => findings.findings().filter((item) => item.kind === 'open-graph'),
+				toast,
+				disableForSession: () => disableFor('session'),
+				disableForOrigin: () => disableFor('origin'),
+			},
+			shadow,
+		);
+		createEffect(() => {
+			if (settings.hidden()) host.setAttribute('data-lt-hidden', '');
+			else host.removeAttribute('data-lt-hidden');
+		});
 		createCommentsView(comments, session, shadow, {
 			onSubmit: (body) => void submitComment(body),
 			onSaveEdit: (id, body) => comments.edit(id, body, Date.now()),
@@ -438,6 +580,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 	const anchorWatcher = watchAnchors(() => comments.reanchor());
 
 	return () => {
+		window.clearTimeout(toastTimer);
 		anchorWatcher.stop();
 		document.removeEventListener('pointermove', onPointerMove);
 		document.removeEventListener('keydown', onKeyDown, { capture: true });

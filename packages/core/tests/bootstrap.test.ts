@@ -25,13 +25,20 @@ const mount = () => {
 	return dispose;
 };
 
+const press = (key: string, modifiers: Partial<KeyboardEventInit> = {}) =>
+	document.dispatchEvent(new KeyboardEvent('keydown', { key, ...modifiers }));
+
 beforeEach(() => {
 	instrumentation.active = true;
+	localStorage.clear();
+	sessionStorage.clear();
 });
 
 afterEach(() => {
 	while (disposers.length > 0) disposers.pop()?.();
 	document.body.innerHTML = '';
+	localStorage.clear();
+	sessionStorage.clear();
 	vi.restoreAllMocks();
 });
 
@@ -99,6 +106,50 @@ describe('mountOverlay', () => {
 		instrumentation.active = true; // a renderer was already registered
 		mount();
 		expect(info).toHaveBeenCalledOnce();
+	});
+
+	it('ignores every shortcut once disabled for the origin', () => {
+		localStorage.setItem('local-toolbar:off-origin', '1');
+		mount();
+
+		press('c');
+		// Comment mode changes the cursor through this attribute; nothing else does.
+		expect(document.documentElement.hasAttribute('data-local-toolbar-commenting')).toBe(false);
+	});
+
+	it('answers Alt+Shift+L even while disabled, so it is never a one-way door', () => {
+		// The flag lives in storage the user has no reason to know about. Without a
+		// way back that does not depend on the toolbar being awake, "disable on
+		// this origin" would be unrecoverable from the page.
+		localStorage.setItem('local-toolbar:off-origin', '1');
+		mount();
+
+		press('L', { altKey: true, shiftKey: true });
+		expect(localStorage.getItem('local-toolbar:off-origin')).toBe(null);
+
+		press('c');
+		expect(document.documentElement.hasAttribute('data-local-toolbar-commenting')).toBe(true);
+	});
+
+	it('clears both disable scopes when woken, not just the one in effect', () => {
+		sessionStorage.setItem('local-toolbar:off', '1');
+		localStorage.setItem('local-toolbar:off-origin', '1');
+		mount();
+
+		press('L', { altKey: true, shiftKey: true });
+		expect(sessionStorage.getItem('local-toolbar:off')).toBe(null);
+		expect(localStorage.getItem('local-toolbar:off-origin')).toBe(null);
+	});
+
+	it('hides the chrome without disabling the shortcuts', () => {
+		mount();
+		press('.', { metaKey: true });
+
+		expect(localStorage.getItem('local-toolbar:hidden')).toBe('1');
+		// Still listening: asking for comment mode brings the toolbar back rather
+		// than leaving a changed cursor with nothing on screen to explain it.
+		press('c');
+		expect(localStorage.getItem('local-toolbar:hidden')).toBe(null);
 	});
 
 	it('never lets a listener error escape into the host page', () => {

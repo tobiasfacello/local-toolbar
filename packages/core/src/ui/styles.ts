@@ -13,6 +13,15 @@ export const overlayCss = `
   display: none !important;
 }
 
+/*
+ * ⌘. hides the chrome without disabling anything — the "get this out of my
+ * screenshot" key. The toast is the deliberate exception: it is what tells you
+ * the toolbar is still there and how to bring it back.
+ */
+:host([data-lt-hidden]) > *:not(.lt-toast) {
+  display: none !important;
+}
+
 .lt-canvas {
   position: fixed;
   inset: 0;
@@ -360,6 +369,189 @@ export const overlayCss = `
   display: flex;
   gap: var(--lt-space-8);
   justify-content: center;
+}
+
+/* ------------------------------------------------------------------ sheets */
+
+.lt-sheet {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 2147483647;
+  display: flex;
+  flex-direction: column;
+  gap: var(--lt-space-16);
+  width: min(560px, calc(100vw - var(--lt-space-32)));
+  max-height: min(70vh, 640px);
+  padding: var(--lt-space-20);
+  overflow-y: auto;
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-lg);
+  background: var(--lt-overlay-solid);
+  color: var(--lt-text);
+  font-family: var(--lt-font-mono);
+  font-size: var(--lt-font-size-body-sm);
+  line-height: var(--lt-line-height-body-sm);
+  box-shadow: 0 16px 48px rgb(0 0 0 / 55%);
+  pointer-events: auto;
+}
+
+.lt-sheet-head {
+  display: flex;
+  gap: var(--lt-space-8);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.lt-sheet-title {
+  margin: 0;
+  color: var(--lt-selection);
+  font-size: var(--lt-font-size-body-sm);
+  line-height: var(--lt-line-height-body-sm);
+}
+
+.lt-keys {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--lt-space-6) var(--lt-space-16);
+  margin: 0;
+  align-items: baseline;
+}
+
+.lt-keys dt {
+  color: var(--lt-selection);
+  white-space: nowrap;
+}
+
+.lt-keys dd {
+  margin: 0;
+  color: var(--lt-primary);
+}
+
+/* --------------------------------------------------------------- og card */
+
+.lt-og {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lt-space-12);
+}
+
+/*
+ * 1.91:1 is the ratio Facebook, X and LinkedIn all crop to. Enforcing it here
+ * is the point of the preview: an image that looks right in the repo can lose
+ * its subject once every consumer crops it the same way.
+ */
+.lt-og-image {
+  display: block;
+  width: 100%;
+  /* Capped so the issues below stay on screen. The preview is context; the
+     list is the reason the panel exists. */
+  max-height: 180px;
+  aspect-ratio: 1.91 / 1;
+  object-fit: cover;
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-sm);
+  background: var(--lt-neutral05);
+}
+
+.lt-og-empty {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  /* Capped so the issues below stay on screen. The preview is context; the
+     list is the reason the panel exists. */
+  max-height: 180px;
+  aspect-ratio: 1.91 / 1;
+  border: 1px dashed var(--lt-secondary);
+  border-radius: var(--lt-radius-sm);
+  color: var(--lt-secondary);
+  text-align: center;
+}
+
+.lt-og-host {
+  color: var(--lt-secondary);
+  font-size: var(--lt-font-size-caption);
+  line-height: var(--lt-line-height-caption);
+  text-transform: uppercase;
+}
+
+.lt-og-title {
+  margin: 0;
+  font-size: var(--lt-font-size-body-sm);
+  line-height: var(--lt-line-height-body-sm);
+}
+
+.lt-og-description {
+  margin: 0;
+  color: var(--lt-primary);
+  font-size: var(--lt-font-size-label);
+  line-height: var(--lt-line-height-label);
+}
+
+.lt-issues {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lt-space-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lt-issue {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--lt-space-8);
+  align-items: baseline;
+}
+
+.lt-badge {
+  padding: var(--lt-space-2) var(--lt-space-6);
+  border-radius: var(--lt-radius-sm);
+  background: var(--lt-neutral15);
+  color: var(--lt-text);
+  font-size: var(--lt-font-size-caption);
+  line-height: var(--lt-line-height-caption);
+  text-transform: uppercase;
+}
+
+.lt-badge[data-severity="critical"],
+.lt-badge[data-severity="serious"] {
+  background: #e5484d;
+  color: #fff;
+}
+
+.lt-issue-detail {
+  color: var(--lt-secondary);
+  font-size: var(--lt-font-size-label);
+  line-height: var(--lt-line-height-label);
+}
+
+.lt-note {
+  margin: 0;
+  color: var(--lt-secondary);
+  font-size: var(--lt-font-size-label);
+  line-height: var(--lt-line-height-label);
+}
+
+/* ------------------------------------------------------------- disabled */
+
+.lt-toast {
+  position: fixed;
+  bottom: var(--lt-space-16);
+  left: 50%;
+  z-index: 2147483647;
+  padding: var(--lt-space-8) var(--lt-space-16);
+  transform: translateX(-50%);
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-pill);
+  background: var(--lt-overlay-solid);
+  color: var(--lt-text);
+  font-family: var(--lt-font-mono);
+  font-size: var(--lt-font-size-label);
+  line-height: var(--lt-line-height-label);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+  pointer-events: none;
 }
 `;
 

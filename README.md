@@ -41,7 +41,35 @@ por encima de cualquier elemento y copiá con <kbd>⌘C</kbd>.
 | `A` | Correr el audit de accesibilidad |
 | `⌘⇧C` | Copiar los hallazgos del audit |
 | `C` | Modo comentario |
+| `O` | Inspeccionar Open Graph |
+| `?` | Panel de atajos |
+| `⌘.` | Esconder / mostrar la toolbar |
+| `Alt+Shift+L` | Reactivar cuando está deshabilitada |
 | `Escape` | Cerrar lo que esté abierto, un nivel por vez |
+
+## Apagarla sin desinstalarla
+
+<kbd>?</kbd> abre el panel de atajos, que también es donde se apaga: **en esta
+sesión** (dura hasta que cerrás la pestaña) o **en este dominio** (sobrevive al
+reload). <kbd>Alt+Shift+L</kbd> la vuelve a prender, y funciona incluso estando
+apagada — sin eso, "deshabilitar en este dominio" sería una puerta de una sola
+dirección, porque el flag vive en un storage que no tenés por qué conocer.
+
+<kbd>⌘.</kbd> es otra cosa: esconde la interfaz sin dejar de escuchar. Es la
+tecla de "sacá esto de mi screenshot".
+
+No existe "habilitar en producción". Siempre es local — de ahí el nombre.
+
+## Open Graph
+
+<kbd>O</kbd> lee los meta tags de la página y arma la tarjeta como la vería
+Slack o X, recortada a 1.91:1 igual que ellos. Los problemas salen por el mismo
+store que el audit de accesibilidad, así que <kbd>⌘⇧C</kbd> los copia en el
+formato que tu agente ya sabe leer.
+
+Chequea lo que rompe en producción y no localmente — sobre todo un `og:image`
+relativo, que resuelve perfecto en tu navegador y no resuelve nada para un
+scraper que no conoce tu origen.
 
 ## Comentarle a tu agente sobre la página
 
@@ -216,11 +244,10 @@ highlight.
 
 ## Estado
 
-El core, la extensión y el puente funcionan: 234 tests, typecheck limpio,
-23.0 KB gzip, y verificados contra dos apps React 19 reales — el playground y un
+El core, la extensión y el puente funcionan: 267 tests, typecheck limpio,
+26.5 KB gzip, y verificados contra dos apps React 19 reales — el playground y un
 portfolio con styled-components. El ciclo completo de comentarios está probado
 punta a punta: dejar uno en el navegador, leerlo desde una instancia de Claude
 Code por MCP, resolverlo, y ver el pin desaparecer de la página.
 
-Pendientes: `Open Graph`, el panel de shortcuts, `Disable for Session` /
-`Disable on <dominio>`, el CLI de instalación y la landing.
+Pendientes: el CLI de instalación y la landing.
