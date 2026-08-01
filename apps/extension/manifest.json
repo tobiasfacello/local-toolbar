@@ -1,8 +1,18 @@
 {
 	"manifest_version": 3,
 	"name": "local-toolbar",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "Copiá cualquier elemento de tu UI, con su componente React y su ubicación en el código, para pasárselo a un agente.",
+	"permissions": ["scripting"],
+	"host_permissions": [
+		"http://localhost/*",
+		"https://localhost/*",
+		"http://127.0.0.1/*",
+		"https://127.0.0.1/*"
+	],
+	"background": {
+		"service_worker": "service-worker.js"
+	},
 	"content_scripts": [
 		{
 			"matches": [
@@ -15,6 +25,19 @@
 			"js": ["local-toolbar.js"],
 			"run_at": "document_start",
 			"world": "MAIN",
+			"all_frames": false
+		},
+		{
+			"matches": [
+				"http://localhost/*",
+				"https://localhost/*",
+				"http://127.0.0.1/*",
+				"https://127.0.0.1/*",
+				"http://*.localhost/*"
+			],
+			"js": ["bridge.js"],
+			"run_at": "document_start",
+			"world": "ISOLATED",
 			"all_frames": false
 		}
 	]
