@@ -71,3 +71,64 @@ describe('formatContext', () => {
 		expect(output.split('\n')).toHaveLength(2);
 	});
 });
+
+describe('formatFinding', () => {
+	const base = {
+		id: 'a11y:image-alt:img',
+		kind: 'a11y' as const,
+		title: 'image-alt: Images must have alternate text',
+		detail: '',
+		element: null,
+		preview: '<img class="hero">',
+		context: null,
+		severity: 'critical' as const,
+		magnitude: null,
+		data: null,
+	};
+
+	it('hangs the finding off the same location line a plain pick produces', async () => {
+		const { formatFinding } = await import('../src/engine/format.js');
+		expect(
+			formatFinding({
+				...base,
+				context: {
+					preview: '<img class="hero">',
+					componentName: 'Hero',
+					source: { fileName: 'src/Hero.tsx', lineNumber: 24, columnNumber: 6 },
+					listItemKey: null,
+				} as never,
+			}),
+		).toBe(
+			'[<img class="hero"> in Hero (at src/Hero.tsx:24:6)]\n' +
+				'  a11y critical — image-alt: Images must have alternate text',
+		);
+	});
+
+	it('falls back to the captured preview when the context never resolved', async () => {
+		// A finding whose element unmounted is still worth reporting. Inventing a
+		// location for it would be worse than admitting there is none.
+		const { formatFinding } = await import('../src/engine/format.js');
+		expect(formatFinding(base)).toBe(
+			'[<img class="hero"> — no React source available]\n' +
+				'  a11y critical — image-alt: Images must have alternate text',
+		);
+	});
+
+	it('omits the severity for findings that do not have one', async () => {
+		const { formatFinding } = await import('../src/engine/format.js');
+		const line = formatFinding({
+			...base,
+			kind: 'layout-shift',
+			severity: null,
+			magnitude: 0.14,
+			title: 'score 0.14, grew 120px taller',
+		});
+		expect(line).toContain('  layout-shift — score 0.14');
+		expect(line).not.toContain('null');
+	});
+
+	it('emits one block per finding', async () => {
+		const { formatFindings } = await import('../src/engine/format.js');
+		expect(formatFindings([base, { ...base, id: 'b' }]).split('\n')).toHaveLength(4);
+	});
+});

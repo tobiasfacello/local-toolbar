@@ -21,6 +21,10 @@ const result = await build({
 	platform: 'browser',
 	outfile: OUT,
 	define: { 'process.env.NODE_ENV': '"production"' },
+	// Must match scripts/build.mjs. Without it this measures an artifact nobody
+	// ships: esbuild inlines all 559 KB of axe-core, and the number reported
+	// bears no relation to what a consumer downloads.
+	external: ['axe-core'],
 	write: true,
 	metafile: true,
 });

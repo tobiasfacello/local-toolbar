@@ -1,10 +1,15 @@
 import { buildTokensCss } from '@local-toolbar/tokens';
+import type { Fiber } from 'bippy';
 import { getOwnerStack, getSource } from 'bippy/source';
 import { createRoot } from 'solid-js';
-import { copyContexts } from './actions/copy.js';
+import { copyContexts, copyFindings } from './actions/copy.js';
 import { createEventFreeze } from './actions/freeze.js';
 import { openInEditor } from './actions/open-file.js';
-import { createContextResolver } from './engine/context.js';
+import { createA11yTool } from './diagnostics/a11y.js';
+import { loadAxe } from './diagnostics/axe-loader.js';
+import { resolveFindings } from './diagnostics/resolve.js';
+import { createFindingsStore } from './diagnostics/store.js';
+import { createContextResolver, resolveContext } from './engine/context.js';
 import {
 	fiberForElement,
 	installInstrumentation,
@@ -105,15 +110,17 @@ const mountUi = (options: MountOptions): (() => void) => {
 	document.body.append(host);
 
 	const store = createStore();
+	const findings = createFindingsStore();
 	const cursor = createTreeCursor();
 	const freeze = createEventFreeze();
-	const resolver = createContextResolver({
+	const resolverDeps = {
 		fiberForElement,
 		nearestComponentName,
 		listItemKey,
-		getSource: (fiber) => getSource(fiber, true) as Promise<SourceLocation | null>,
-		getOwnerStack: (fiber) => getOwnerStack(fiber, true),
-	});
+		getSource: (fiber: Fiber) => getSource(fiber, true) as Promise<SourceLocation | null>,
+		getOwnerStack: (fiber: Fiber) => getOwnerStack(fiber, true),
+	};
+	const resolver = createContextResolver(resolverDeps);
 
 	const focus = (element: Element | null): void => {
 		store.setHovered(element);
@@ -133,6 +140,38 @@ const mountUi = (options: MountOptions): (() => void) => {
 			focus(element);
 		}
 	});
+
+	const a11y = createA11yTool({ loadAxe, excludeHost: host });
+
+	/**
+	 * Runs the audit and resolves every finding to a component and a file.
+	 *
+	 * Resolution is what makes the result worth more than what axe alone
+	 * produces: axe reports the markup, we report where it was written.
+	 */
+	const runAudit = async (): Promise<void> => {
+		try {
+			await a11y.start((batch) => findings.merge(batch));
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			findings.markUnavailable('a11y', reason);
+			console.info(`[local-toolbar] accessibility audit unavailable — ${reason}`);
+			return;
+		}
+		// resolveContext, not the hover resolver: a batch has no stale entries to
+		// discard, and the hover resolver's generation counter would cancel every
+		// resolution but the last.
+		await resolveFindings(
+			findings.findings(),
+			(element) => resolveContext(element, resolverDeps),
+			(id, context) => findings.attachContext(id, context),
+		);
+		const total = findings.countFor('a11y');
+		console.info(
+			`[local-toolbar] accessibility audit: ${total} issue${total === 1 ? '' : 's'}` +
+				`${total > 0 ? ' — press ⌘⇧C to copy them with their source locations' : ''}`,
+		);
+	};
 
 	const onKeyDown = guard((event: KeyboardEvent) => {
 		if (event.altKey && event.key.toLowerCase() === toggleKey) {
@@ -165,6 +204,13 @@ const mountUi = (options: MountOptions): (() => void) => {
 				focus(cursor.down());
 				return;
 			}
+			case 'a':
+			case 'A': {
+				// Bare `a`, not Alt+A: the toggle is handled above and returned.
+				event.preventDefault();
+				void runAudit();
+				return;
+			}
 			case 'f':
 			case 'F': {
 				const next = !store.frozen();
@@ -179,6 +225,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 
 		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c') {
 			event.preventDefault();
+			if (event.shiftKey) {
+				void copyFindings(findings.visible());
+				return;
+			}
 			const context = store.context();
 			const picked = store.selection();
 			const pending = picked.length > 0 ? picked : context ? [context] : [];

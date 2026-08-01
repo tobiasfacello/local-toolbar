@@ -1,4 +1,5 @@
-import { formatContexts } from '../engine/format.js';
+import type { Finding } from '../diagnostics/types.js';
+import { formatContexts, formatFindings } from '../engine/format.js';
 import type { ResolvedContext } from '../engine/types.js';
 
 export type CopyOutcome = 'clipboard' | 'exec-command' | 'manual';
@@ -28,16 +29,23 @@ const copyViaExecCommand = (text: string): boolean => {
  * expects something to happen, so silent failure is never acceptable: a
  * "manual" outcome tells the caller to surface the text for hand-copying.
  */
-export const copyContexts = async (
-	contexts: ResolvedContext[],
-): Promise<CopyOutcome> => {
-	if (contexts.length === 0) return 'manual';
-	const text = formatContexts(contexts);
-
+const write = async (text: string): Promise<CopyOutcome> => {
 	try {
 		await navigator.clipboard.writeText(text);
 		return 'clipboard';
 	} catch {
 		return copyViaExecCommand(text) ? 'exec-command' : 'manual';
 	}
+};
+
+export const copyContexts = async (
+	contexts: ResolvedContext[],
+): Promise<CopyOutcome> => {
+	if (contexts.length === 0) return 'manual';
+	return write(formatContexts(contexts));
+};
+
+export const copyFindings = async (findings: Finding[]): Promise<CopyOutcome> => {
+	if (findings.length === 0) return 'manual';
+	return write(formatFindings(findings));
 };

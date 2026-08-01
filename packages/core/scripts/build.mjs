@@ -38,6 +38,18 @@ const shared = {
 	banner: { js: licenseBanner },
 	legalComments: 'inline',
 	logLevel: 'info',
+	/**
+	 * axe-core is 559 KB and optional. Left alone, esbuild resolves the dynamic
+	 * `import('axe-core')` and — with no code splitting available in an IIFE —
+	 * inlines the whole thing, taking the bundle from 42 KB to 628 KB for a tool
+	 * most users never open.
+	 *
+	 * External keeps it out of all three formats. Consumers that installed the
+	 * optional peer dependency get it resolved by their own bundler; the
+	 * extension never reaches that import at all, because the service worker has
+	 * already injected axe by then.
+	 */
+	external: ['axe-core'],
 };
 
 rmSync('dist', { recursive: true, force: true });

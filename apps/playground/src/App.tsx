@@ -32,13 +32,34 @@ function LoginForm() {
 	);
 }
 
+// Case 4: accessibility problems on purpose, each in its own component so the
+// audit has a distinct file and line to resolve to. The point of the fixture is
+// not that axe finds them — axe is what it is — but that every finding maps back
+// to the exact line written here.
+function MissingAlt() {
+	return <img className="hero" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" />;
+}
+
+function UnlabelledButton() {
+	return <button type="button" className="icon-only" />;
+}
+
+function LowContrast() {
+	return (
+		<p style={{ color: '#8a8a8a', background: '#ffffff' }}>
+			Contrast below the WCAG AA threshold
+		</p>
+	);
+}
+
 export default function App() {
 	return (
 		<main>
 			<h1>local-toolbar playground</h1>
 			<p>
 				Press <kbd>Alt</kbd>+<kbd>A</kbd> to activate, hover an element, then{' '}
-				<kbd>⌘C</kbd>.
+				<kbd>⌘C</kbd>. Press <kbd>A</kbd> to run the accessibility audit, then{' '}
+				<kbd>⌘</kbd>+<kbd>⇧</kbd>+<kbd>C</kbd> to copy its findings.
 			</p>
 			<LoginForm />
 			<ul>
@@ -46,6 +67,9 @@ export default function App() {
 					<ListItem key={item.id} label={item.label} />
 				))}
 			</ul>
+			<MissingAlt />
+			<UnlabelledButton />
+			<LowContrast />
 		</main>
 	);
 }
