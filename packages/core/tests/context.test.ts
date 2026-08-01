@@ -148,3 +148,35 @@ describe('createContextResolver', () => {
 		expect(result?.stack.map((frame) => frame.name)).toEqual(['LoginForm']);
 	});
 });
+
+describe('resolveContext', () => {
+	it('resolves every element in a batch, superseding none', async () => {
+		// Regression, found running the accessibility audit against the playground:
+		// three findings went in and one came out with a source. The hover resolver
+		// shares a generation counter across calls, so in a batch each resolution
+		// cancels the previous one and only the last survives. Batch resolution
+		// must not carry that policy.
+		const { resolveContext } = await import('../src/engine/context.js');
+		const sources = ['a.tsx', 'b.tsx', 'c.tsx'];
+		let call = 0;
+		const batchDeps = deps({
+			getSource: async () => {
+				const fileName = sources[call++] as string;
+				// Stagger completion so an earlier call lands after a later one.
+				await new Promise((resolve) => setTimeout(resolve, (3 - call) * 5));
+				return { fileName, lineNumber: 1 };
+			},
+		});
+
+		const resolved = await Promise.all(
+			sources.map(() => resolveContext(element('img'), batchDeps)),
+		);
+
+		expect(resolved.map((context) => context.source?.fileName).sort()).toEqual([
+			'a.tsx',
+			'b.tsx',
+			'c.tsx',
+		]);
+		expect(resolved.every((context) => context.degraded === false)).toBe(true);
+	});
+});

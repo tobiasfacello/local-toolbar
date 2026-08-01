@@ -60,51 +60,64 @@ const degraded = (element: Element): ResolvedContext => ({
 });
 
 /**
- * Resolves a DOM element to copyable context.
+ * Resolves one element, with no notion of being superseded.
  *
- * Every call takes a generation token. Source resolution is asynchronous and
- * may hit the network for source maps, so a resolution started earlier can land
- * later. Writing a stale result would show — and copy — the source of an
- * element the user is no longer pointing at, and nothing in the output would
- * reveal the error. Superseded resolutions therefore return null and are
- * dropped rather than written to the store.
+ * Separate from the hover resolver on purpose. Cancellation is the right policy
+ * for a pointer — a resolution that lands after the user moved on would show the
+ * wrong element's source — but it is exactly wrong for a batch, where every
+ * resolution is wanted and none supersedes another. Sharing one generation
+ * counter across a batch means each call invalidates the previous one and only
+ * the last survives.
+ */
+export const resolveContext = async (
+	element: Element,
+	deps: ResolverDeps,
+): Promise<ResolvedContext> => {
+	const fiber = deps.fiberForElement(element);
+	if (!fiber) return degraded(element);
+
+	try {
+		const [source, stack] = await Promise.all([
+			deps.getSource(fiber),
+			deps.getOwnerStack(fiber),
+		]);
+
+		const appFrames = toComponentFrames(stack);
+		const effectiveSource = pickAppSource(source, appFrames);
+		if (!effectiveSource) return degraded(element);
+
+		return {
+			element,
+			preview: previewElement(element),
+			componentName: deps.nearestComponentName(fiber),
+			source: effectiveSource,
+			stack: appFrames,
+			listItemKey: deps.listItemKey(fiber),
+			degraded: false,
+		};
+	} catch {
+		// bippy re-invokes components to locate them and symbolicates source
+		// maps over the network; both can fail for reasons the host app owns.
+		// A dev overlay must degrade, never take the app down with it.
+		return degraded(element);
+	}
+};
+
+/**
+ * Resolves for the pointer, dropping results that a newer pick superseded.
+ *
+ * Source resolution is asynchronous and may hit the network for source maps, so
+ * a resolution started earlier can land later. Writing a stale result would show
+ * — and copy — the source of an element the user is no longer pointing at, and
+ * nothing in the output would reveal the error.
  */
 export const createContextResolver = (deps: ResolverDeps) => {
 	let generation = 0;
 
 	const resolve = async (element: Element): Promise<ResolvedContext | null> => {
 		const token = ++generation;
-		const isStale = () => token !== generation;
-
-		const fiber = deps.fiberForElement(element);
-		if (!fiber) return isStale() ? null : degraded(element);
-
-		try {
-			const [source, stack] = await Promise.all([
-				deps.getSource(fiber),
-				deps.getOwnerStack(fiber),
-			]);
-			if (isStale()) return null;
-
-			const appFrames = toComponentFrames(stack);
-			const effectiveSource = pickAppSource(source, appFrames);
-			if (!effectiveSource) return degraded(element);
-
-			return {
-				element,
-				preview: previewElement(element),
-				componentName: deps.nearestComponentName(fiber),
-				source: effectiveSource,
-				stack: appFrames,
-				listItemKey: deps.listItemKey(fiber),
-				degraded: false,
-			};
-		} catch {
-			// bippy re-invokes components to locate them and symbolicates source
-			// maps over the network; both can fail for reasons the host app owns.
-			// A dev overlay must degrade, never take the app down with it.
-			return isStale() ? null : degraded(element);
-		}
+		const context = await resolveContext(element, deps);
+		return token === generation ? context : null;
 	};
 
 	/** Invalidates everything in flight, e.g. when the overlay deactivates. */
