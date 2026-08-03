@@ -660,6 +660,167 @@ export const overlayCss = `
 .lt-toast {
   bottom: calc(var(--lt-space-16) + var(--lt-pill-clearance, 0px));
 }
+
+.lt-palette {
+  position: fixed;
+  top: 12vh;
+  left: 50%;
+  z-index: 2147483647;
+  display: flex;
+  flex-direction: column;
+  width: min(560px, calc(100vw - var(--lt-space-32)));
+  transform: translateX(-50%);
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-md);
+  background: var(--lt-overlay-solid);
+  color: var(--lt-text);
+  font-family: var(--lt-font-mono);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 55%);
+  pointer-events: auto;
+}
+
+.lt-palette-head {
+  display: flex;
+  align-items: center;
+  gap: var(--lt-space-8);
+  padding: var(--lt-space-12);
+  border-bottom: 1px solid var(--lt-glass-border-start);
+}
+
+.lt-palette-search {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--lt-text);
+  font-family: inherit;
+  font-size: var(--lt-font-size-body-sm);
+  outline: none;
+}
+
+.lt-palette-search::placeholder {
+  color: var(--lt-secondary);
+}
+
+.lt-palette-quick {
+  display: flex;
+  gap: var(--lt-space-8);
+  padding: var(--lt-space-12);
+  border-bottom: 1px solid var(--lt-glass-border-start);
+}
+
+.lt-palette-quick-button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-circle);
+  background: var(--lt-glass-bg);
+  color: var(--lt-primary);
+  cursor: pointer;
+}
+
+.lt-palette-quick-button:hover:not(:disabled) {
+  background: var(--lt-neutral05);
+  color: var(--lt-text);
+}
+
+.lt-palette-quick-button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.lt-palette-quick-button svg {
+  width: 16px;
+  height: 16px;
+}
+
+/*
+ * The reference lets the native scrollbar cut the panel and show the page
+ * behind it. Three things fix that: a thin scrollbar in our own colours, a
+ * fade instead of a hard edge, and containment so reaching the end does not
+ * start scrolling the host page underneath.
+ */
+.lt-palette-list {
+  max-height: min(60vh, 420px);
+  padding: var(--lt-space-8) 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--lt-glass-border-start) transparent;
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    black 12px,
+    black calc(100% - 12px),
+    transparent 100%
+  );
+}
+
+.lt-palette-section {
+  margin: 0;
+  padding: var(--lt-space-8) var(--lt-space-12) var(--lt-space-4);
+  color: var(--lt-secondary);
+  font-size: var(--lt-font-size-caption);
+  font-weight: 400;
+  text-transform: uppercase;
+}
+
+.lt-palette-row {
+  display: flex;
+  align-items: center;
+  gap: var(--lt-space-8);
+  width: 100%;
+  padding: var(--lt-space-8) var(--lt-space-12);
+  border: 0;
+  background: transparent;
+  color: var(--lt-text);
+  font-family: inherit;
+  font-size: var(--lt-font-size-body-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.lt-palette-row:hover:not([data-disabled]),
+.lt-palette-row[data-active] {
+  background: var(--lt-neutral05);
+}
+
+.lt-palette-row[data-disabled] {
+  color: var(--lt-secondary);
+  cursor: default;
+}
+
+.lt-palette-icon {
+  display: grid;
+  place-items: center;
+  color: var(--lt-primary);
+}
+
+.lt-palette-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.lt-palette-title {
+  flex: 1;
+}
+
+.lt-palette-reason {
+  color: var(--lt-secondary);
+  font-size: var(--lt-font-size-caption);
+}
+
+.lt-palette-key,
+.lt-palette-esc {
+  padding: var(--lt-space-2) var(--lt-space-6);
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-sm);
+  color: var(--lt-secondary);
+  font-family: var(--lt-font-mono);
+  font-size: var(--lt-font-size-caption);
+}
 `;
 
 /**

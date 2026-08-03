@@ -2,6 +2,7 @@ import { createEffect, onCleanup, type Accessor } from 'solid-js';
 import type { Finding } from '../diagnostics/types.js';
 import type { OpenGraphCard } from '../diagnostics/open-graph.js';
 import { SHORTCUTS } from '../settings.js';
+import { element } from './dom.js';
 import { icon } from './icons.js';
 
 /** Which sheet is on screen. Only one at a time: they are all modal. */
@@ -25,17 +26,6 @@ export interface PanelsSource {
 	disableForSession: () => void;
 	disableForOrigin: () => void;
 }
-
-const element = <K extends keyof HTMLElementTagNameMap>(
-	tag: K,
-	className?: string,
-	text?: string,
-): HTMLElementTagNameMap[K] => {
-	const node = document.createElement(tag);
-	if (className) node.className = className;
-	if (text !== undefined) node.textContent = text;
-	return node;
-};
 
 /** The origin a card would be attributed to, as consumers display it. */
 const hostOf = (card: OpenGraphCard): string => {
