@@ -147,6 +147,19 @@ const mountUi = (options: MountOptions): (() => void) => {
 	shadow.append(sheet);
 	document.body.append(host);
 
+	/**
+	 * Whether the caret is in a field, wherever that field lives.
+	 *
+	 * Anything typed inside our shadow root arrives with `event.target`
+	 * retargeted to the host, so `isTyping` alone sees a `<div>` and reports
+	 * that nobody is typing — and every single-letter shortcut fires instead of
+	 * the letter reaching the palette's search box or a comment draft. The
+	 * shadow root's own `activeElement` is what sees inside. Closed mode stops
+	 * others from obtaining this reference; it does not stop us from asking.
+	 */
+	const typing = (event: KeyboardEvent): boolean =>
+		isTyping(event.target) || isTyping(shadow.activeElement);
+
 	// The cursor swap has to reach the host page's own elements, which a rule
 	// inside the shadow root cannot. This is the one style that lives outside.
 	// A marker of its own: HOST_ATTRIBUTE identifies the one overlay host, and
@@ -489,6 +502,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 		// field it is the host app's own search box and we keep our hands off;
 		// outside one it is ours. `?` and the pill reach the same place without
 		// competing with anybody.
+		//
+		// `isTyping`, not `typing`: this one yields to the *host's* fields only.
+		// The palette focuses its own search box on open, so asking the wider
+		// question would make ⌘K refuse to close the very panel it just opened.
 		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
 			if (isTyping(event.target)) return;
 			event.preventDefault();
@@ -496,7 +513,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 			return;
 		}
 
-		if (!isTyping(event.target) && !event.metaKey && !event.ctrlKey && !event.altKey) {
+		if (!typing(event) && !event.metaKey && !event.ctrlKey && !event.altKey) {
 			// Both spellings: `?` needs Shift, and whether the browser reports the
 			// shifted character or the unshifted key depends on the layout. Binding
 			// only one makes the help unreachable on the other.
@@ -531,7 +548,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 			!event.metaKey &&
 			!event.ctrlKey &&
 			!event.altKey &&
-			!isTyping(event.target)
+			!typing(event)
 		) {
 			event.preventDefault();
 			if (session.mode() === 'off') {
