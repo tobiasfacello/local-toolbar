@@ -1,12 +1,11 @@
 import { createEffect, onCleanup, type Accessor } from 'solid-js';
 import type { Finding } from '../diagnostics/types.js';
 import type { OpenGraphCard } from '../diagnostics/open-graph.js';
-import { SHORTCUTS } from '../settings.js';
 import { element } from './dom.js';
 import { icon } from './icons.js';
 
 /** Which sheet is on screen. Only one at a time: they are all modal. */
-export type Panel = 'none' | 'shortcuts' | 'open-graph';
+export type Panel = 'none' | 'open-graph' | 'palette';
 
 export interface PanelsSource {
 	panel: Accessor<Panel>;
@@ -15,16 +14,6 @@ export interface PanelsSource {
 	findings: Accessor<Finding[]>;
 	/** Message shown briefly when the toolbar is switched off. */
 	toast: Accessor<string | null>;
-	/**
-	 * Turning the toolbar off lives in the shortcuts sheet on purpose.
-	 *
-	 * The recording is explicit that no dropdown is needed, but an action with no
-	 * surface at all is one nobody finds. The panel that explains the toolbar is
-	 * the honest place to also let you switch it off — and to show the one
-	 * shortcut that brings it back.
-	 */
-	disableForSession: () => void;
-	disableForOrigin: () => void;
 }
 
 /** The origin a card would be attributed to, as consumers display it. */
@@ -45,33 +34,6 @@ export const createPanelsView = (source: PanelsSource, root: ShadowRoot) => {
 		button.addEventListener('click', source.close);
 		return button;
 	};
-
-	// ------------------------------------------------------------- shortcuts
-	const shortcuts = element('div', 'lt-sheet');
-	shortcuts.hidden = true;
-	shortcuts.setAttribute('role', 'dialog');
-	const shortcutsHead = element('div', 'lt-sheet-head');
-	shortcutsHead.append(element('h2', 'lt-sheet-title', 'Atajos'), closeButton());
-	const keys = element('dl', 'lt-keys');
-	for (const entry of SHORTCUTS) {
-		keys.append(element('dt', undefined, entry.keys), element('dd', undefined, entry.action));
-	}
-
-	const offRow = element('div', 'lt-actions');
-	const offSession = element('button', 'lt-button', 'Deshabilitar en esta sesión');
-	offSession.type = 'button';
-	offSession.addEventListener('click', source.disableForSession);
-	const offOrigin = element('button', 'lt-button', `Deshabilitar en ${location.host}`);
-	offOrigin.type = 'button';
-	offOrigin.addEventListener('click', source.disableForOrigin);
-	offRow.append(offSession, offOrigin);
-
-	const offNote = element(
-		'p',
-		'lt-note',
-		'Alt+Shift+L la vuelve a habilitar, incluso estando apagada.',
-	);
-	shortcuts.append(shortcutsHead, keys, offRow, offNote);
 
 	// ------------------------------------------------------------ open graph
 	const openGraph = element('div', 'lt-sheet');
@@ -97,11 +59,10 @@ export const createPanelsView = (source: PanelsSource, root: ShadowRoot) => {
 	const toast = element('div', 'lt-toast');
 	toast.hidden = true;
 
-	root.append(shortcuts, openGraph, toast);
+	root.append(openGraph, toast);
 
 	createEffect(() => {
 		const panel = source.panel();
-		shortcuts.hidden = panel !== 'shortcuts';
 		openGraph.hidden = panel !== 'open-graph';
 	});
 
@@ -150,9 +111,6 @@ export const createPanelsView = (source: PanelsSource, root: ShadowRoot) => {
 	});
 
 	onCleanup(() => {
-		offSession.removeEventListener('click', source.disableForSession);
-		offOrigin.removeEventListener('click', source.disableForOrigin);
-		shortcuts.remove();
 		openGraph.remove();
 		toast.remove();
 	});

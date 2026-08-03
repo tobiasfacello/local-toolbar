@@ -298,8 +298,10 @@ peor caso garantizado: 5.32:1
 ```
 
 Liberado de tener que garantizar visibilidad, el color de selección puede
-respetar el design system: `#c1ec13`, el hue 72 exacto de la paleta de
-portfolio, saturado para el rol funcional.
+respetar el design system: `#c5c7bc`, el `primary` de la paleta dark de
+portfolio (*kangaroo* en los diccionarios de nombres) — tomado tal cual, no un
+tono inventado y saturado para la ocasión como el candidato hue-72 de la tabla
+de arriba.
 
 Esto está protegido por un test que falla el build si alguien cambia los halos y
 el peor caso baja de 4.5:1.

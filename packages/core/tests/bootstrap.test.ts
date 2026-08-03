@@ -163,3 +163,35 @@ describe('mountOverlay', () => {
 		}
 	});
 });
+
+describe('the command palette', () => {
+	it('opens with ⌘K when the caret is not in a field', () => {
+		mount();
+		press('k', { metaKey: true });
+		// The shadow root is closed, so the palette is not reachable from a test.
+		// What is observable is that the key was claimed.
+		const event = new KeyboardEvent('keydown', {
+			key: 'k',
+			metaKey: true,
+			cancelable: true,
+		});
+		document.dispatchEvent(event);
+		expect(event.defaultPrevented).toBe(true);
+	});
+
+	it('leaves ⌘K to the page while the caret is in a field', () => {
+		// The host app's own search box is exactly this case, and taking its
+		// shortcut would break the app we are supposed to be helping with.
+		mount();
+		const input = document.createElement('input');
+		document.body.append(input);
+		const event = new KeyboardEvent('keydown', {
+			key: 'k',
+			metaKey: true,
+			bubbles: true,
+			cancelable: true,
+		});
+		input.dispatchEvent(event);
+		expect(event.defaultPrevented).toBe(false);
+	});
+});

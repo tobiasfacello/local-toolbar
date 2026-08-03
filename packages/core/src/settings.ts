@@ -99,7 +99,12 @@ export const createSettings = () => {
 
 export type Settings = ReturnType<typeof createSettings>;
 
-/** What the shortcuts panel prints, and the single source for the README table. */
+/**
+ * The single source for the README's shortcut table.
+ *
+ * The palette shows each command's shortcut next to it directly, so this list
+ * has one remaining consumer rather than two.
+ */
 export const SHORTCUTS: Array<{ keys: string; action: string }> = [
 	{ keys: 'Alt+A', action: 'Activar / desactivar el inspector' },
 	{ keys: '↑ / ↓', action: 'Subir / bajar por el árbol de componentes' },
@@ -111,7 +116,8 @@ export const SHORTCUTS: Array<{ keys: string; action: string }> = [
 	{ keys: '⌘⇧C', action: 'Copiar los hallazgos' },
 	{ keys: 'C', action: 'Modo comentario' },
 	{ keys: 'O', action: 'Inspeccionar Open Graph' },
-	{ keys: '?', action: 'Este panel' },
+	{ keys: '⌘K', action: 'Abrir el menú de comandos' },
+	{ keys: '?', action: 'Abrir el menú de comandos' },
 	{ keys: '⌘.', action: 'Esconder / mostrar la toolbar' },
 	{ keys: 'Alt+Shift+L', action: 'Reactivar cuando está deshabilitada' },
 	{ keys: 'Escape', action: 'Cerrar lo que esté abierto, un nivel por vez' },

@@ -34,8 +34,10 @@ import {
 import { createSettings } from './settings.js';
 import { createStore } from './store.js';
 import { activeMode, type ActiveMode } from './ui/active-mode.js';
+import { createCommands } from './ui/commands.js';
 import { createCommentsView } from './ui/comments-view.js';
 import { createOverlayView } from './ui/overlay-view.js';
+import { createPaletteView } from './ui/palette-view.js';
 import { createPanelsView, type Panel } from './ui/panels-view.js';
 import { createPillView } from './ui/pill-view.js';
 import { readAnchor, type PillAnchor } from './ui/pill-position.js';
@@ -353,6 +355,59 @@ const mountUi = (options: MountOptions): (() => void) => {
 		);
 	};
 
+	const commands = createCommands({
+		toggleInspector: () => {
+			const next = !store.active();
+			store.setActive(next);
+			if (!next) {
+				resolver.cancel();
+				freeze.release();
+			}
+		},
+		inspectorActive: store.active,
+		toggleFreeze: () => {
+			const next = !store.frozen();
+			store.setFrozen(next);
+			if (next) freeze.engage();
+			else freeze.release();
+		},
+		toggleComments: () => {
+			if (session.mode() === 'off') {
+				if (settings.hidden()) settings.setHidden(false);
+				session.point();
+			} else {
+				session.off();
+				store.setHovered(null);
+				store.setContext(null);
+			}
+		},
+		openCommentCount: () => comments.visible().length,
+		runAudit: () => void runAudit(),
+		findingCount: () => findings.findings().length,
+		inspectOpenGraph: () => void inspectOpenGraph(),
+		openInEditor: () => {
+			const source = store.context()?.source;
+			if (source) void openInEditor(source);
+		},
+		hasSource: () => Boolean(store.context()?.source),
+		copyContext: () => {
+			const context = store.context();
+			const picked = store.selection();
+			void copyContexts(picked.length > 0 ? picked : context ? [context] : []);
+		},
+		hasContext: () => store.selection().length > 0 || store.context() !== null,
+		copyFindings: () => void copyFindings(findings.visible()),
+		selectionCount: () => store.selection().length,
+		clearSelection: () => store.clearSelection(),
+		hide: () => {
+			standDown();
+			settings.setHidden(true);
+			announce('toolbar escondida — ⌘. para mostrarla');
+		},
+		disableForSession: () => disableFor('session'),
+		disableForOrigin: () => disableFor('origin'),
+	});
+
 	const mode = (): ActiveMode =>
 		activeMode({
 			commentMode: session.mode(),
@@ -430,13 +485,24 @@ const mountUi = (options: MountOptions): (() => void) => {
 			return;
 		}
 
+		// ⌘K belongs to a lot of applications. The rule is the caret: inside a
+		// field it is the host app's own search box and we keep our hands off;
+		// outside one it is ours. `?` and the pill reach the same place without
+		// competing with anybody.
+		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+			if (isTyping(event.target)) return;
+			event.preventDefault();
+			setPanel(panel() === 'palette' ? 'none' : 'palette');
+			return;
+		}
+
 		if (!isTyping(event.target) && !event.metaKey && !event.ctrlKey && !event.altKey) {
 			// Both spellings: `?` needs Shift, and whether the browser reports the
 			// shifted character or the unshifted key depends on the layout. Binding
 			// only one makes the help unreachable on the other.
 			if (event.key === '?' || (event.key === '/' && event.shiftKey)) {
 				event.preventDefault();
-				setPanel(panel() === 'shortcuts' ? 'none' : 'shortcuts');
+				setPanel(panel() === 'palette' ? 'none' : 'palette');
 				return;
 			}
 			if (event.key === 'o' || event.key === 'O') {
@@ -605,8 +671,14 @@ const mountUi = (options: MountOptions): (() => void) => {
 				card,
 				findings: () => findings.findings().filter((item) => item.kind === 'open-graph'),
 				toast,
-				disableForSession: () => disableFor('session'),
-				disableForOrigin: () => disableFor('origin'),
+			},
+			shadow,
+		);
+		createPaletteView(
+			{
+				open: () => panel() === 'palette',
+				commands: () => commands,
+				close: () => setPanel('none'),
 			},
 			shadow,
 		);
@@ -615,7 +687,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 				mode,
 				badge: () => comments.visible().length,
 				onPrimary,
-				onMenu: () => setPanel(panel() === 'shortcuts' ? 'none' : 'shortcuts'),
+				onMenu: () => setPanel(panel() === 'palette' ? 'none' : 'palette'),
 				onAnchorChange: markBottomAnchor,
 			},
 			shadow,

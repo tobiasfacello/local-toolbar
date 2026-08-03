@@ -28,7 +28,10 @@ pnpm --filter @local-toolbar/playground dev
 ```
 
 Abrí `http://localhost:5173`, apretá <kbd>Alt</kbd>+<kbd>A</kbd>, pasá el mouse
-por encima de cualquier elemento y copiá con <kbd>⌘C</kbd>.
+por encima de cualquier elemento y copiá con <kbd>⌘C</kbd>. Una pill flotante
+queda siempre visible en un borde de la pantalla (se arrastra a cualquier
+otro): su botón principal entra al modo comentario, y el de al lado abre el
+command palette — lo mismo que <kbd>⌘K</kbd>.
 
 | Tecla | Acción |
 |---|---|
@@ -42,17 +45,18 @@ por encima de cualquier elemento y copiá con <kbd>⌘C</kbd>.
 | `⌘⇧C` | Copiar los hallazgos del audit |
 | `C` | Modo comentario |
 | `O` | Inspeccionar Open Graph |
-| `?` | Panel de atajos |
+| `⌘K` / `?` | Abrir el command palette |
 | `⌘.` | Esconder / mostrar la toolbar |
 | `Alt+Shift+L` | Reactivar cuando está deshabilitada |
 | `Escape` | Cerrar lo que esté abierto, un nivel por vez |
 
 ## Apagarla sin desinstalarla
 
-<kbd>?</kbd> abre el panel de atajos, que también es donde se apaga: **en esta
-sesión** (dura hasta que cerrás la pestaña) o **en este dominio** (sobrevive al
-reload). <kbd>Alt+Shift+L</kbd> la vuelve a prender, y funciona incluso estando
-apagada — sin eso, "deshabilitar en este dominio" sería una puerta de una sola
+<kbd>⌘K</kbd> abre el command palette, que también es desde donde se apaga:
+buscá "deshabilitar" y vas a encontrar **en esta sesión** (dura hasta que
+cerrás la pestaña) o **en este dominio** (sobrevive al reload).
+<kbd>Alt+Shift+L</kbd> la vuelve a prender, y funciona incluso estando apagada
+— sin eso, "deshabilitar en este dominio" sería una puerta de una sola
 dirección, porque el flag vive en un storage que no tenés por qué conocer.
 
 <kbd>⌘.</kbd> es otra cosa: esconde la interfaz sin dejar de escuchar. Es la
