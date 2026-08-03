@@ -1,0 +1,141 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+	createCommands,
+	matchScore,
+	searchCommands,
+	SECTIONS,
+	type Command,
+	type CommandDeps,
+} from '../src/ui/commands.js';
+
+const stubDeps = (overrides: Partial<CommandDeps> = {}): CommandDeps => ({
+	toggleInspector: vi.fn(),
+	inspectorActive: () => false,
+	toggleFreeze: vi.fn(),
+	toggleComments: vi.fn(),
+	openCommentCount: () => 0,
+	runAudit: vi.fn(),
+	findingCount: () => 0,
+	inspectOpenGraph: vi.fn(),
+	openInEditor: vi.fn(),
+	hasSource: () => false,
+	copyContext: vi.fn(),
+	hasContext: () => false,
+	copyFindings: vi.fn(),
+	selectionCount: () => 0,
+	clearSelection: vi.fn(),
+	hide: vi.fn(),
+	disableForSession: vi.fn(),
+	disableForOrigin: vi.fn(),
+	...overrides,
+});
+
+const fake = (title: string, aliases: string[] = []): Command => ({
+	id: title,
+	title,
+	aliases,
+	section: 'inspección',
+	icon: 'crosshair',
+	quick: false,
+	enabled: () => true,
+	run: () => {},
+});
+
+describe('matchScore', () => {
+	it('matches a subsequence, not just a prefix', () => {
+		expect(matchScore('Open Graph', 'og')).not.toBe(null);
+		expect(matchScore('Open Graph', 'ograph')).not.toBe(null);
+	});
+
+	it('rejects letters that are not there, and out of order', () => {
+		expect(matchScore('Open Graph', 'ozz')).toBe(null);
+		expect(matchScore('Open Graph', 'go')).toBe(null);
+	});
+
+	it('ignores case and accents in the query', () => {
+		expect(matchScore('Inspección', 'inspeccion')).not.toBe(null);
+		expect(matchScore('Inspección', 'INSPECCIÓN')).not.toBe(null);
+	});
+
+	it('scores an earlier match better than a later one', () => {
+		// Both contain the letter; only the position differs. That is the whole
+		// ranking rule, so the example has to isolate it.
+		expect(matchScore('Freeze', 'f')).toBe(0);
+		expect(matchScore('Perfil', 'f')).toBe(3);
+	});
+
+	it('gives an empty query a free pass', () => {
+		expect(matchScore('anything', '')).toBe(0);
+	});
+});
+
+describe('searchCommands', () => {
+	it('returns everything, in order, for an empty query', () => {
+		const commands = [fake('Inspector'), fake('Freeze')];
+		expect(searchCommands(commands, '').map((c) => c.title)).toEqual(['Inspector', 'Freeze']);
+	});
+
+	it('drops what does not match', () => {
+		const commands = [fake('Inspector'), fake('Freeze')];
+		expect(searchCommands(commands, 'zz')).toEqual([]);
+	});
+
+	it('finds a command through its alias', () => {
+		const commands = [fake('Open Graph', ['metadata', 'seo'])];
+		expect(searchCommands(commands, 'seo')).toHaveLength(1);
+	});
+
+	it('ranks the better match first', () => {
+		// Both match, so this proves the ordering rather than the filtering.
+		const commands = [fake('Perfil'), fake('Freeze')];
+		expect(searchCommands(commands, 'f').map((c) => c.title)).toEqual(['Freeze', 'Perfil']);
+	});
+});
+
+describe('createCommands', () => {
+	it('puts every command in a known section', () => {
+		for (const command of createCommands(stubDeps())) {
+			expect(SECTIONS).toContain(command.section);
+		}
+	});
+
+	it('gives every command a unique id', () => {
+		const ids = createCommands(stubDeps()).map((c) => c.id);
+		expect(new Set(ids).size).toBe(ids.length);
+	});
+
+	it('disables opening the editor when nothing has a source', () => {
+		const command = createCommands(stubDeps()).find((c) => c.id === 'open-editor');
+		expect(command?.enabled()).toBe(false);
+		expect(command?.disabledReason).toBeTruthy();
+	});
+
+	it('enables opening the editor once something does', () => {
+		const deps = stubDeps({ hasSource: () => true });
+		expect(createCommands(deps).find((c) => c.id === 'open-editor')?.enabled()).toBe(true);
+	});
+
+	it('runs the dependency it belongs to', () => {
+		const runAudit = vi.fn();
+		const deps = stubDeps({ runAudit });
+		createCommands(deps).find((c) => c.id === 'a11y')?.run();
+		expect(runAudit).toHaveBeenCalledTimes(1);
+	});
+
+	it('counts open comments on the comment command', () => {
+		const deps = stubDeps({ openCommentCount: () => 4 });
+		expect(createCommands(deps).find((c) => c.id === 'comment')?.badge?.()).toBe(4);
+	});
+
+	it('reports no badge rather than a zero', () => {
+		// A badge reading 0 is noise; the absence of one says the same thing.
+		expect(createCommands(stubDeps()).find((c) => c.id === 'comment')?.badge?.()).toBe(null);
+	});
+
+	it('marks a handful as quick, not all of them', () => {
+		const commands = createCommands(stubDeps());
+		const quick = commands.filter((c) => c.quick);
+		expect(quick.length).toBeGreaterThan(0);
+		expect(quick.length).toBeLessThan(commands.length);
+	});
+});

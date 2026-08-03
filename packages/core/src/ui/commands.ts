@@ -1,0 +1,248 @@
+import type { IconName } from './icons.js';
+
+export type CommandSection = 'inspección' | 'colaboración' | 'diagnóstico' | 'toolbar';
+
+export const SECTIONS: readonly CommandSection[] = [
+	'inspección',
+	'colaboración',
+	'diagnóstico',
+	'toolbar',
+];
+
+export interface Command {
+	id: string;
+	title: string;
+	/** Extra words the search should find this by. */
+	aliases: string[];
+	section: CommandSection;
+	icon: IconName;
+	shortcut?: string;
+	/** Shown in the row of round buttons at the top of the palette. */
+	quick: boolean;
+	/** A count beside the title, or null for nothing. */
+	badge?: () => number | null;
+	enabled: () => boolean;
+	/** Why it is greyed out. Required whenever `enabled` can return false. */
+	disabledReason?: string;
+	run: () => void;
+}
+
+/**
+ * Everything the palette needs from the rest of the overlay.
+ *
+ * Accessors and actions rather than the stores themselves: the catalogue does
+ * not need to know that a selection lives in one store and a finding in
+ * another, and this shape is what makes it testable with plain stubs.
+ */
+export interface CommandDeps {
+	toggleInspector: () => void;
+	inspectorActive: () => boolean;
+	toggleFreeze: () => void;
+	toggleComments: () => void;
+	openCommentCount: () => number;
+	runAudit: () => void;
+	findingCount: () => number;
+	inspectOpenGraph: () => void;
+	openInEditor: () => void;
+	hasSource: () => boolean;
+	copyContext: () => void;
+	hasContext: () => boolean;
+	copyFindings: () => void;
+	selectionCount: () => number;
+	clearSelection: () => void;
+	hide: () => void;
+	disableForSession: () => void;
+	disableForOrigin: () => void;
+}
+
+/**
+ * Folds accents so `inspeccion` finds `Inspección`, which is how people type.
+ *
+ * The range is written escaped on purpose: combining marks are invisible in an
+ * editor, and a literal one is impossible to review or to notice going missing.
+ */
+const fold = (value: string): string =>
+	value
+		.toLowerCase()
+		.normalize('NFD')
+		.replace(/[̀-ͯ]/g, '');
+
+/**
+ * Subsequence match, scored by how early the letters land.
+ *
+ * Lower is better. No library: the catalogue is a dozen entries and ranking by
+ * position is enough to put the obvious answer first.
+ */
+export const matchScore = (haystack: string, needle: string): number | null => {
+	const query = fold(needle);
+	if (query.length === 0) return 0;
+	const target = fold(haystack);
+	let score = 0;
+	let cursor = 0;
+	for (const character of query) {
+		const found = target.indexOf(character, cursor);
+		if (found === -1) return null;
+		score += found;
+		cursor = found + 1;
+	}
+	return score;
+};
+
+export const searchCommands = (commands: Command[], query: string): Command[] => {
+	if (query.trim().length === 0) return commands;
+	const scored: Array<{ command: Command; score: number; order: number }> = [];
+	commands.forEach((command, order) => {
+		const scores = [command.title, ...command.aliases]
+			.map((candidate) => matchScore(candidate, query))
+			.filter((value): value is number => value !== null);
+		if (scores.length > 0) {
+			scored.push({ command, score: Math.min(...scores), order });
+		}
+	});
+	// The original order breaks ties, so equal matches keep the section grouping
+	// the catalogue was written in rather than shuffling between keystrokes.
+	scored.sort((a, b) => a.score - b.score || a.order - b.order);
+	return scored.map((entry) => entry.command);
+};
+
+/** A count, or null when there is nothing worth showing. Zero is not worth showing. */
+const countOrNull = (value: number): number | null => (value > 0 ? value : null);
+
+export const createCommands = (deps: CommandDeps): Command[] => [
+	{
+		id: 'inspector',
+		title: 'Inspector',
+		aliases: ['inspeccionar', 'elemento', 'componente'],
+		section: 'inspección',
+		icon: 'crosshair',
+		shortcut: 'Alt+A',
+		quick: true,
+		enabled: () => true,
+		run: deps.toggleInspector,
+	},
+	{
+		id: 'freeze',
+		title: 'Freeze',
+		aliases: ['congelar', 'hover', 'pausar'],
+		section: 'inspección',
+		icon: 'snowflake',
+		shortcut: 'F',
+		quick: true,
+		enabled: deps.inspectorActive,
+		disabledReason: 'Necesita el inspector encendido',
+		run: deps.toggleFreeze,
+	},
+	{
+		id: 'open-editor',
+		title: 'Abrir en el editor',
+		aliases: ['código', 'archivo', 'source'],
+		section: 'inspección',
+		icon: 'editor',
+		quick: false,
+		enabled: deps.hasSource,
+		disabledReason: 'Nada seleccionado tiene un archivo',
+		run: deps.openInEditor,
+	},
+	{
+		id: 'copy-context',
+		title: 'Copiar el contexto',
+		aliases: ['portapapeles', 'agente', 'pegar'],
+		section: 'inspección',
+		icon: 'copy',
+		shortcut: '⌘C',
+		quick: false,
+		enabled: deps.hasContext,
+		disabledReason: 'Nada seleccionado',
+		run: deps.copyContext,
+	},
+	{
+		id: 'clear-selection',
+		title: 'Limpiar la selección',
+		aliases: ['deseleccionar', 'vaciar'],
+		section: 'inspección',
+		icon: 'layers',
+		quick: false,
+		badge: () => countOrNull(deps.selectionCount()),
+		enabled: () => deps.selectionCount() > 0,
+		disabledReason: 'No hay nada seleccionado',
+		run: deps.clearSelection,
+	},
+	{
+		id: 'comment',
+		title: 'Comentar',
+		aliases: ['comentario', 'nota', 'feedback'],
+		section: 'colaboración',
+		icon: 'comment',
+		shortcut: 'C',
+		quick: true,
+		badge: () => countOrNull(deps.openCommentCount()),
+		enabled: () => true,
+		run: deps.toggleComments,
+	},
+	{
+		id: 'a11y',
+		title: 'Audit de accesibilidad',
+		aliases: ['a11y', 'accesibilidad', 'axe', 'wcag'],
+		section: 'diagnóstico',
+		icon: 'accessibility',
+		shortcut: 'A',
+		quick: true,
+		badge: () => countOrNull(deps.findingCount()),
+		enabled: () => true,
+		run: deps.runAudit,
+	},
+	{
+		id: 'open-graph',
+		title: 'Open Graph',
+		aliases: ['og', 'metadata', 'seo', 'preview'],
+		section: 'diagnóstico',
+		icon: 'image',
+		shortcut: 'O',
+		quick: true,
+		enabled: () => true,
+		run: deps.inspectOpenGraph,
+	},
+	{
+		id: 'copy-findings',
+		title: 'Copiar los hallazgos',
+		aliases: ['problemas', 'issues', 'reporte'],
+		section: 'diagnóstico',
+		icon: 'copy',
+		shortcut: '⌘⇧C',
+		quick: false,
+		enabled: () => deps.findingCount() > 0,
+		disabledReason: 'Todavía no corriste ningún audit',
+		run: deps.copyFindings,
+	},
+	{
+		id: 'hide',
+		title: 'Esconder la toolbar',
+		aliases: ['ocultar', 'screenshot'],
+		section: 'toolbar',
+		icon: 'hide',
+		shortcut: '⌘.',
+		quick: false,
+		enabled: () => true,
+		run: deps.hide,
+	},
+	{
+		id: 'disable-session',
+		title: 'Deshabilitar en esta sesión',
+		aliases: ['apagar', 'off'],
+		section: 'toolbar',
+		icon: 'power',
+		quick: false,
+		enabled: () => true,
+		run: deps.disableForSession,
+	},
+	{
+		id: 'disable-origin',
+		title: `Deshabilitar en ${location.host}`,
+		aliases: ['apagar', 'origen', 'siempre'],
+		section: 'toolbar',
+		icon: 'power',
+		quick: false,
+		enabled: () => true,
+		run: deps.disableForOrigin,
+	},
+];
