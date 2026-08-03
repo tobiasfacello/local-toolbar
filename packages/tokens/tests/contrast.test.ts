@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { contrastRatio, HALO_DARK, HALO_LIGHT, SELECTION } from '../src/index.js';
+import { contrastRatio, HALO_DARK, HALO_LIGHT, palette, SELECTION } from '../src/index.js';
 
 /** Backgrounds the overlay lands on in a host app it does not control. */
 const HOST_BACKGROUNDS = ['#ffffff', '#f5f5f5', '#808080', '#161616', '#000000'];
@@ -10,12 +10,12 @@ describe('contrastRatio', () => {
 	});
 
 	it('returns 1:1 for a colour against itself', () => {
-		expect(contrastRatio('#c1ec13', '#c1ec13')).toBeCloseTo(1, 5);
+		expect(contrastRatio('#c5c7bc', '#c5c7bc')).toBeCloseTo(1, 5);
 	});
 
 	it('is symmetric', () => {
-		expect(contrastRatio('#c1ec13', '#161616')).toBeCloseTo(
-			contrastRatio('#161616', '#c1ec13'),
+		expect(contrastRatio('#c5c7bc', '#161616')).toBeCloseTo(
+			contrastRatio('#161616', '#c5c7bc'),
 			5,
 		);
 	});
@@ -45,5 +45,14 @@ describe('dual halo visibility guarantee', () => {
 			...HOST_BACKGROUNDS.map((background) => contrastRatio(SELECTION, background)),
 		);
 		expect(worst).toBeLessThan(3);
+	});
+});
+
+describe('the accent belongs to the palette', () => {
+	// SELECTION used to be an invented colour. Tying it to the palette is what
+	// keeps a future edit from silently reintroducing one: if someone changes
+	// the accent without changing the design system, this fails.
+	it('is the portfolio primary, not a colour of our own', () => {
+		expect(SELECTION).toBe(palette.dark.primary);
 	});
 });

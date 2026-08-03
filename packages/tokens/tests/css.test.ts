@@ -30,7 +30,7 @@ describe('buildTokensCss', () => {
 	});
 
 	it('exposes the selection colour and both halos', () => {
-		expect(css).toContain('--lt-selection: #c1ec13');
+		expect(css).toContain('--lt-selection: #c5c7bc');
 		expect(css).toContain('--lt-halo-dark: #000000');
 		expect(css).toContain('--lt-halo-light: #ffffff');
 	});

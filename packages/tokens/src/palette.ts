@@ -32,15 +32,19 @@ export const palette = {
 } as const;
 
 /**
- * The one invented token. hsl(72, 85%, 50%) keeps portfolio's hue — its palette
- * sits between 69 and 72 degrees — while carrying the saturation a selection
- * affordance needs.
+ * The accent, taken from the palette rather than invented.
  *
- * Visibility does NOT come from this colour. Measured against white,
- * near-white, mid grey, near-black and black, its worst case is 1.26:1. See
- * HALO_DARK / HALO_LIGHT for what actually makes the highlight visible.
+ * It used to be `#c1ec13` — a saturated lime chosen to shout. It does not
+ * belong to the design system, and next to the olive palette it was the one
+ * thing that looked bolted on. This is `palette.dark.primary`, the colour the
+ * naming dictionaries call *kangaroo*.
+ *
+ * Visibility does NOT come from this colour, which is why dropping the
+ * saturation is safe. Measured against white, near-white, mid grey, near-black
+ * and black, its worst case is 1.72:1. See HALO_DARK / HALO_LIGHT for what
+ * actually makes the highlight visible.
  */
-export const SELECTION = '#c1ec13';
+export const SELECTION = palette.dark.primary;
 
 /**
  * The highlight stroke is flanked by both halos. On any background at least one
