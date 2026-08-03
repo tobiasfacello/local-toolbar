@@ -384,7 +384,15 @@ export const overlayCss = `
   width: min(560px, calc(100vw - var(--lt-space-32)));
   max-height: min(70vh, 640px);
   padding: var(--lt-space-20);
+  /*
+   * Same treatment as the palette's list, and for the same reason: the native
+   * scrollbar cuts the panel open and shows the page behind it, and reaching
+   * the end of a sheet must not start scrolling the host's page underneath.
+   */
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--lt-glass-border-start) transparent;
   transform: translate(-50%, -50%);
   border: 1px solid var(--lt-glass-border-start);
   border-radius: var(--lt-radius-lg);
