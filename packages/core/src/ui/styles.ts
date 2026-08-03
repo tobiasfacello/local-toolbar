@@ -553,6 +553,113 @@ export const overlayCss = `
   box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
   pointer-events: none;
 }
+
+/*
+ * The pill is the only thing on screen when nothing is happening, which is the
+ * whole point: without it, a working toolbar and a dead one look identical.
+ */
+.lt-pill {
+  position: fixed;
+  z-index: 2147483646;
+  display: flex;
+  flex-direction: column;
+  gap: var(--lt-space-2);
+  padding: var(--lt-space-4);
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-pill);
+  background: var(--lt-overlay-solid);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+  pointer-events: auto;
+  touch-action: none;
+  transition:
+    inset var(--lt-duration-base) var(--lt-ease-smooth-out),
+    opacity var(--lt-duration-fast) var(--lt-ease-smooth-out);
+}
+
+.lt-pill[data-dragging] {
+  transition: none;
+  cursor: grabbing;
+  opacity: 0.85;
+}
+
+/* Eight anchors. \`inset\` on all four keeps every case in one declaration. */
+.lt-pill[data-anchor="top-left"]     { inset: var(--lt-space-16) auto auto var(--lt-space-16); }
+.lt-pill[data-anchor="top"]          { inset: var(--lt-space-16) auto auto 50%; transform: translateX(-50%); }
+.lt-pill[data-anchor="top-right"]    { inset: var(--lt-space-16) var(--lt-space-16) auto auto; }
+.lt-pill[data-anchor="right"]        { inset: 50% var(--lt-space-16) auto auto; transform: translateY(-50%); }
+.lt-pill[data-anchor="bottom-right"] { inset: auto var(--lt-space-16) var(--lt-space-16) auto; }
+.lt-pill[data-anchor="bottom"]       { inset: auto auto var(--lt-space-16) 50%; transform: translateX(-50%); }
+.lt-pill[data-anchor="bottom-left"]  { inset: auto auto var(--lt-space-16) var(--lt-space-16); }
+.lt-pill[data-anchor="left"]         { inset: 50% auto auto var(--lt-space-16); transform: translateY(-50%); }
+
+.lt-pill-button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--lt-radius-circle);
+  background: transparent;
+  color: var(--lt-primary);
+  cursor: pointer;
+  transition:
+    background var(--lt-duration-fast) var(--lt-ease-smooth-out),
+    color var(--lt-duration-fast) var(--lt-ease-smooth-out);
+}
+
+.lt-pill-button:hover {
+  background: var(--lt-neutral05);
+  color: var(--lt-text);
+}
+
+.lt-pill-button:focus-visible {
+  outline: 2px solid var(--lt-selection);
+  outline-offset: 2px;
+}
+
+.lt-pill-button svg {
+  width: 16px;
+  height: 16px;
+}
+
+/*
+ * Active state cannot lean on the accent alone. It is a neutral now, a step
+ * away from the resting colour, so the filled ground is what carries it.
+ */
+.lt-pill[data-mode]:not([data-mode="idle"]) .lt-pill-primary {
+  background: var(--lt-selection);
+  color: var(--lt-halo-dark);
+}
+
+.lt-pill-badge {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: var(--lt-radius-pill);
+  background: var(--lt-selection);
+  color: var(--lt-halo-dark);
+  font-family: var(--lt-font-mono);
+  font-size: 9px;
+  line-height: 14px;
+  text-align: center;
+}
+
+/*
+ * The bottom edge already holds the multi-selection bar and the toast, both
+ * centred. Only the \`bottom\` anchor collides; the bottom corners do not.
+ */
+:host([data-lt-pill-bottom]) {
+  --lt-pill-clearance: 56px;
+}
+
+.lt-toolbar,
+.lt-toast {
+  bottom: calc(var(--lt-space-16) + var(--lt-pill-clearance, 0px));
+}
 `;
 
 /**

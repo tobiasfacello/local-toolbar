@@ -33,9 +33,12 @@ import {
 } from './diagnostics/open-graph.js';
 import { createSettings } from './settings.js';
 import { createStore } from './store.js';
+import { activeMode, type ActiveMode } from './ui/active-mode.js';
 import { createCommentsView } from './ui/comments-view.js';
 import { createOverlayView } from './ui/overlay-view.js';
 import { createPanelsView, type Panel } from './ui/panels-view.js';
+import { createPillView } from './ui/pill-view.js';
+import { readAnchor, type PillAnchor } from './ui/pill-position.js';
 import { commentCursorCss, overlayCss } from './ui/styles.js';
 
 /** How long a "switched off" message stays before it stops being useful. */
@@ -150,6 +153,19 @@ const mountUi = (options: MountOptions): (() => void) => {
 	cursorSheet.setAttribute('data-local-toolbar-cursor', '');
 	cursorSheet.textContent = commentCursorCss;
 	document.head.append(cursorSheet);
+
+	/**
+	 * Tells the stylesheet when the pill is sitting on the shared bottom edge.
+	 *
+	 * Not a `createEffect`: the anchor lives in storage and changes on a pointer
+	 * gesture, so there is no signal to track. An effect would read it once at
+	 * mount and never notice a drag.
+	 */
+	const markBottomAnchor = (anchor: PillAnchor): void => {
+		if (anchor === 'bottom') host.setAttribute('data-lt-pill-bottom', '');
+		else host.removeAttribute('data-lt-pill-bottom');
+	};
+	markBottomAnchor(readAnchor());
 
 	const store = createStore();
 	const findings = createFindingsStore();
@@ -335,6 +351,48 @@ const mountUi = (options: MountOptions): (() => void) => {
 			(element) => resolveContext(element, resolverDeps),
 			(id, context) => findings.attachContext(id, context),
 		);
+	};
+
+	const mode = (): ActiveMode =>
+		activeMode({
+			commentMode: session.mode(),
+			panel: panel(),
+			frozen: store.frozen(),
+			selectionCount: store.selection().length,
+			inspectorActive: store.active(),
+		});
+
+	/**
+	 * One predictable rule: get me out of whatever I am in, or start commenting.
+	 *
+	 * Anything else — a button that means a different thing per mode — would make
+	 * the only always-visible control the least predictable one.
+	 */
+	const onPrimary = (): void => {
+		switch (mode()) {
+			case 'commenting':
+				session.off();
+				store.setHovered(null);
+				store.setContext(null);
+				return;
+			case 'freeze':
+				store.setFrozen(false);
+				freeze.release();
+				return;
+			case 'selecting':
+				store.clearSelection();
+				return;
+			case 'inspecting':
+				store.setActive(false);
+				resolver.cancel();
+				return;
+			case 'open-graph':
+				setPanel('none');
+				return;
+			default:
+				if (settings.hidden()) settings.setHidden(false);
+				session.point();
+		}
 	};
 
 	const onKeyDown = guard((event: KeyboardEvent) => {
@@ -549,6 +607,16 @@ const mountUi = (options: MountOptions): (() => void) => {
 				toast,
 				disableForSession: () => disableFor('session'),
 				disableForOrigin: () => disableFor('origin'),
+			},
+			shadow,
+		);
+		createPillView(
+			{
+				mode,
+				badge: () => comments.visible().length,
+				onPrimary,
+				onMenu: () => setPanel(panel() === 'shortcuts' ? 'none' : 'shortcuts'),
+				onAnchorChange: markBottomAnchor,
 			},
 			shadow,
 		);
