@@ -65,7 +65,7 @@ const fold = (value: string): string =>
 	value
 		.toLowerCase()
 		.normalize('NFD')
-		.replace(/[̀-ͯ]/g, '');
+		.replace(/[\u0300-\u036f]/g, '');
 
 /**
  * Subsequence match, scored by how early the letters land.
