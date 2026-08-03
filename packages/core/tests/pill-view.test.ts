@@ -167,6 +167,41 @@ describe('the pill', () => {
 		expect(localStorage.getItem('local-toolbar:pill')).toBe('top-left');
 	});
 
+	it('cancels a drag without persisting an anchor', () => {
+		// The sibling of 'snaps to a new anchor and persists it': a cancel is the
+		// platform taking the gesture away, not the user choosing where to drop
+		// it, so none of the same commits should happen. Nothing guarded this —
+		// a future refactor routing pointercancel back through pointerup would
+		// restore the exact bug this handler exists to prevent, with a green
+		// suite, unless this asserts the mechanism directly.
+		const onAnchorChange = vi.fn();
+		const host = document.createElement('div');
+		const shadow = host.attachShadow({ mode: 'open' });
+		document.body.append(host);
+		createRoot(() =>
+			createPillView(
+				{
+					mode: () => 'idle',
+					badge: () => 0,
+					onPrimary: vi.fn(),
+					onMenu: vi.fn(),
+					onAnchorChange,
+				},
+				shadow as unknown as ShadowRoot,
+			),
+		);
+		const pill = shadow.querySelector('.lt-pill') as HTMLElement;
+		const before = pill.dataset.anchor;
+		pill.dispatchEvent(pointer('pointerdown', 850, 550));
+		pill.dispatchEvent(pointer('pointermove', 450, 550));
+		pill.dispatchEvent(pointer('pointercancel', 450, 550));
+		expect(pill.dataset.anchor).toBe(before);
+		expect(localStorage.getItem('local-toolbar:pill')).toBeNull();
+		expect(onAnchorChange).not.toHaveBeenCalled();
+		expect(pill.dataset.dragging).toBeUndefined();
+		expect(pill.style.translate).toBe('');
+	});
+
 	it('removes itself on cleanup', () => {
 		const { shadow, dispose } = mountPill();
 		dispose();
