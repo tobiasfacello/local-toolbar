@@ -79,13 +79,21 @@ export const createPillView = (source: PillSource, root: ShadowRoot): void => {
 		}
 		// Only a visual offset while the gesture runs: the anchor is what is
 		// authoritative, and it is decided on release.
-		pill.style.transform = `translate(${dx}px, ${dy}px)`;
+		//
+		// `translate`, not `transform`: four of the eight anchors (the
+		// edge-centred ones) already carry their own `transform:
+		// translateX/Y(-50%)` in the stylesheet to centre themselves. An inline
+		// `transform` here would replace that rather than compose with it, so
+		// starting a drag from one of those anchors would jump the pill by half
+		// its own size the instant the threshold is crossed. `translate` is an
+		// independent CSS property applied before `transform`, so the two stack.
+		pill.style.translate = `${dx}px ${dy}px`;
 	};
 
 	const onPointerUp = (event: PointerEvent): void => {
 		if (!origin) return;
 		origin = null;
-		pill.style.transform = '';
+		pill.style.translate = '';
 		if (!dragged) return;
 		// Releasing a pointer that was never captured throws in some browsers,
 		// so this is inside the drag branch rather than above it.
@@ -98,6 +106,24 @@ export const createPillView = (source: PillSource, root: ShadowRoot): void => {
 		pill.dataset.anchor = anchor;
 		writeAnchor(anchor);
 		source.onAnchorChange(anchor);
+	};
+
+	/**
+	 * Unwinds a drag the platform took away, without committing an anchor.
+	 *
+	 * Routing `pointercancel` through `onPointerUp` would snap and persist
+	 * whatever coordinates the cancel happened to report — a position nobody
+	 * chose, since a cancel is the platform interrupting the gesture rather
+	 * than the user ending it there. This clears the same visual and capture
+	 * state but never calls `nearestAnchor`/`writeAnchor`/`onAnchorChange`.
+	 */
+	const onPointerCancel = (event: PointerEvent): void => {
+		origin = null;
+		pill.style.translate = '';
+		if (!dragged) return;
+		pill.releasePointerCapture?.(event.pointerId);
+		delete pill.dataset.dragging;
+		dragged = false;
 	};
 
 	/**
@@ -116,7 +142,7 @@ export const createPillView = (source: PillSource, root: ShadowRoot): void => {
 	pill.addEventListener('pointerdown', onPointerDown);
 	pill.addEventListener('pointermove', onPointerMove);
 	pill.addEventListener('pointerup', onPointerUp);
-	pill.addEventListener('pointercancel', onPointerUp);
+	pill.addEventListener('pointercancel', onPointerCancel);
 	pill.addEventListener('click', onClickCapture, { capture: true });
 	primary.addEventListener('click', source.onPrimary);
 	menu.addEventListener('click', source.onMenu);
@@ -144,7 +170,7 @@ export const createPillView = (source: PillSource, root: ShadowRoot): void => {
 		pill.removeEventListener('pointerdown', onPointerDown);
 		pill.removeEventListener('pointermove', onPointerMove);
 		pill.removeEventListener('pointerup', onPointerUp);
-		pill.removeEventListener('pointercancel', onPointerUp);
+		pill.removeEventListener('pointercancel', onPointerCancel);
 		pill.removeEventListener('click', onClickCapture, { capture: true });
 		primary.removeEventListener('click', source.onPrimary);
 		menu.removeEventListener('click', source.onMenu);
