@@ -8,3 +8,6 @@ test-results/
 
 # Design specs and plans: kept locally, not published.
 docs/superpowers/
+
+# Isolated worktrees for in-progress work.
+.claude/worktrees/
