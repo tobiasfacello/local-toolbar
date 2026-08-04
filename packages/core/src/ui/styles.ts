@@ -281,6 +281,98 @@ export const overlayCss = `
   border-radius: var(--lt-radius-sm);
 }
 
+.lt-shots {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lt-space-6);
+}
+
+.lt-shots[hidden] {
+  display: none;
+}
+
+.lt-shots-strip:empty {
+  display: none;
+}
+
+.lt-shots-strip {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--lt-space-6);
+}
+
+.lt-shot-item {
+  position: relative;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-sm);
+  background: var(--lt-glass-bg);
+}
+
+.lt-shot-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.lt-shot-remove {
+  position: absolute;
+  top: var(--lt-space-2);
+  right: var(--lt-space-2);
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--lt-radius-circle);
+  background: var(--lt-overlay-solid);
+  color: var(--lt-text);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--lt-duration-fast) var(--lt-ease-smooth-out);
+}
+
+/* Revealed on hover, but never hidden from the keyboard. */
+.lt-shot-item:hover .lt-shot-remove,
+.lt-shot-remove:focus-visible {
+  opacity: 1;
+}
+
+.lt-shot-remove svg {
+  width: 12px;
+  height: 12px;
+}
+
+.lt-attach-error {
+  margin: 0;
+  color: #ff6369;
+  font-size: var(--lt-font-size-caption);
+  line-height: var(--lt-line-height-caption);
+}
+
+/*
+ * The drop surface, drawn only while a file is actually over the panel.
+ * A pseudo-element rather than a node: it must never take the pointer, or the
+ * drop would land on it instead of on the panel listening for it.
+ */
+.lt-panel[data-dropping="true"]::after {
+  content: "Soltá la imagen acá";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--lt-selection);
+  border-radius: inherit;
+  background: var(--lt-overlay-solid);
+  color: var(--lt-selection);
+  font-size: var(--lt-font-size-caption);
+  line-height: var(--lt-line-height-caption);
+  pointer-events: none;
+}
+
 .lt-menu {
   position: absolute;
   right: var(--lt-space-8);
