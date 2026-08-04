@@ -139,6 +139,36 @@ describe('the palette', () => {
 		expect(rows()[2].hasAttribute('data-active')).toBe(true);
 	});
 
+	it('arrows through rows in the order they render, not the ranked order', () => {
+		// Regression for the bug where the cursor indexed `searchCommands`'
+		// ranked array while the list rendered grouped by section. "Open Graph"
+		// is the better match for "o" — it starts with the letter, "Inspector"
+		// does not until the eighth character — but it renders second here
+		// because "diagnóstico" comes after "inspección" in SECTIONS. Arrowing
+		// has to follow what is on screen, not the ranking underneath it.
+		const inspector = vi.fn();
+		const openGraph = vi.fn();
+		const { search, rows } = mountPalette([
+			command({ id: 'inspector', title: 'Inspector', section: 'inspección', run: inspector }),
+			command({ id: 'open-graph', title: 'Open Graph', section: 'diagnóstico', run: openGraph }),
+		]);
+		search.value = 'o';
+		search.dispatchEvent(new Event('input'));
+		expect(rows()[0].textContent).toContain('Inspector');
+		expect(rows()[1].textContent).toContain('Open Graph');
+
+		search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+		// The next row on screen — row 1 — gets the highlight. Indexing the
+		// ranked array instead would have wrapped straight back to row 0, since
+		// "Open Graph" (the top-ranked match) was already the implicit cursor(0).
+		expect(rows()[1].hasAttribute('data-active')).toBe(true);
+		expect(rows()[0].hasAttribute('data-active')).toBe(false);
+
+		search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+		expect(openGraph).toHaveBeenCalledTimes(1);
+		expect(inspector).not.toHaveBeenCalled();
+	});
+
 	it('resets the query each time it opens', () => {
 		// Reopening with the last search still in the box hides most of the
 		// catalogue and reads as the palette having lost its commands.

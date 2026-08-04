@@ -28,6 +28,28 @@ const mount = () => {
 const press = (key: string, modifiers: Partial<KeyboardEventInit> = {}) =>
 	document.dispatchEvent(new KeyboardEvent('keydown', { key, ...modifiers }));
 
+/**
+ * Forces every shadow root attached for the rest of the test to open mode.
+ *
+ * The ledger used to record the keyboard handler as untestable with the caret
+ * inside the shadow root, because `mountUi` always attaches it closed. It does
+ * not have to be: `attachShadow`'s `mode` is just an argument, and jsdom does
+ * not enforce anything a closed root's spec claims to hide from a caller who
+ * controls `Element.prototype` itself. Scoped with `vi.spyOn` rather than a
+ * permanent monkey-patch, so it only affects tests that opt in, and
+ * `afterEach`'s `vi.restoreAllMocks()` already undoes it — the "closed shadow
+ * root" test elsewhere in this file is unaffected.
+ */
+const openShadow = (): void => {
+	const attach = Element.prototype.attachShadow;
+	vi.spyOn(Element.prototype, 'attachShadow').mockImplementation(function (
+		this: Element,
+		init: ShadowRootInit,
+	) {
+		return attach.call(this, { ...init, mode: 'open' });
+	});
+};
+
 beforeEach(() => {
 	instrumentation.active = true;
 	localStorage.clear();
@@ -152,6 +174,32 @@ describe('mountOverlay', () => {
 		expect(localStorage.getItem('local-toolbar:hidden')).toBe(null);
 	});
 
+	it('does not draw the pill when disabled for the origin at mount', () => {
+		// `data-lt-hidden` is what the stylesheet keys off to draw nothing but the
+		// toast — the same mechanism ⌘. already uses. Regression: this used to be
+		// driven by `settings.hidden()` alone, so "disabled" mounted with the pill
+		// fully drawn and fully clickable.
+		localStorage.setItem('local-toolbar:off-origin', '1');
+		mount();
+		const host = document.querySelector('[data-local-toolbar]');
+		expect(host?.hasAttribute('data-lt-hidden')).toBe(true);
+	});
+
+	it('removes the pill from the screen when disabled at runtime', () => {
+		openShadow();
+		mount();
+		const host = document.querySelector('[data-local-toolbar]') as HTMLElement;
+		expect(host.hasAttribute('data-lt-hidden')).toBe(false);
+
+		press('?');
+		const shadow = host.shadowRoot as ShadowRoot;
+		const rows = Array.from(shadow.querySelectorAll<HTMLElement>('.lt-palette-row'));
+		const disableRow = rows.find((row) => row.textContent?.includes('Deshabilitar en esta sesión'));
+		disableRow?.click();
+
+		expect(host.hasAttribute('data-lt-hidden')).toBe(true);
+	});
+
 	it('never lets a listener error escape into the host page', () => {
 		mount();
 		for (const event of [
@@ -193,5 +241,71 @@ describe('the command palette', () => {
 		});
 		input.dispatchEvent(event);
 		expect(event.defaultPrevented).toBe(false);
+	});
+
+	it('keeps a, f and ArrowDown inside the search box instead of the inspector', () => {
+		// Regression for Task 7's typing() guard: it landed on the `?`/`o` block
+		// and the `c` block, but not the switch a few lines below that owns `a`,
+		// `f`, and the arrows. With the inspector on and the caret in the
+		// palette's own search input, all three used to leak past it.
+		openShadow();
+		mount();
+		const host = document.querySelector('[data-local-toolbar]') as HTMLElement;
+		const shadow = host.shadowRoot as ShadowRoot;
+
+		// The leaked switch is gated on `store.active()` first, so there is
+		// nothing to regress unless the inspector is actually on.
+		press('a', { altKey: true });
+		press('?');
+		const search = shadow.querySelector('.lt-palette-search') as HTMLInputElement;
+		search.focus();
+
+		const dispatch = (key: string): KeyboardEvent => {
+			const event = new KeyboardEvent('keydown', {
+				key,
+				bubbles: true,
+				composed: true,
+				cancelable: true,
+			});
+			search.dispatchEvent(event);
+			return event;
+		};
+
+		// 'a': the buggy switch calls preventDefault() and starts a full axe
+		// audit before the letter ever reaches the box.
+		const a = dispatch('a');
+		expect(a.defaultPrevented).toBe(false);
+
+		// 'f': never called preventDefault even while buggy — the letter typing
+		// was never the tell, engaging the freeze was. It installs capturing
+		// `mousemove` (among others) listeners on `document`. A probe added
+		// *after* this dispatch sits behind those in listener order, so it only
+		// fires at all if freeze never engaged.
+		dispatch('f');
+		let probed = false;
+		const probe = () => {
+			probed = true;
+		};
+		document.addEventListener('mousemove', probe, { capture: true });
+		document.dispatchEvent(new MouseEvent('mousemove'));
+		document.removeEventListener('mousemove', probe, { capture: true });
+		expect(probed).toBe(true);
+
+		// ArrowDown: give the inspector a single hovered element — a tree cursor
+		// with nothing above it, so `cursor.down()` returns null. If the switch
+		// still ran, `focus(null)` would clear the hover and hide the label.
+		const hovered = document.createElement('div');
+		Object.defineProperty(document, 'elementsFromPoint', {
+			value: () => [hovered],
+			configurable: true,
+			writable: true,
+		});
+		document.dispatchEvent(new MouseEvent('pointermove', { clientX: 10, clientY: 10 }));
+		const label = shadow.querySelector('.lt-label') as HTMLElement;
+		// Sanity check on the setup itself: hovering did register.
+		expect(label.hidden).toBe(false);
+
+		dispatch('ArrowDown');
+		expect(label.hidden).toBe(false);
 	});
 });

@@ -31,6 +31,7 @@ import {
 	readCard,
 	type OpenGraphCard,
 } from './diagnostics/open-graph.js';
+import { guard } from './guard.js';
 import { createSettings } from './settings.js';
 import { createStore } from './store.js';
 import { activeMode, type ActiveMode } from './ui/active-mode.js';
@@ -63,23 +64,6 @@ const isTyping = (target: EventTarget | null): boolean => {
 		element.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]'),
 	);
 };
-
-/**
- * Keeps a throw inside a listener from reaching the host application.
- *
- * This is a dev overlay injected into someone else's app. Taking their page
- * down because our own code failed is the worst outcome available to us, so
- * every global listener is wrapped.
- */
-const guard =
-	<T extends unknown[]>(fn: (...args: T) => void) =>
-	(...args: T): void => {
-		try {
-			fn(...args);
-		} catch (error) {
-			console.error('[local-toolbar] recovered from an unexpected error', error);
-		}
-	};
 
 export interface MountOptions {
 	/** Key that toggles the overlay, combined with Alt. Defaults to "a". */
@@ -368,8 +352,26 @@ const mountUi = (options: MountOptions): (() => void) => {
 		);
 	};
 
-	const commands = createCommands({
-		toggleInspector: () => {
+	/**
+	 * The four actions bound to more than one control surface.
+	 *
+	 * A keyboard shortcut, the pill's primary button and a palette row all have
+	 * to agree on what "toggle the inspector" (or freeze, or comments, or copy
+	 * the context) means. Each used to carry its own copy of the logic, and
+	 * that is exactly how Task 7's `typing()` guard ended up on some copies and
+	 * not others — three places to keep in sync by hand, and nothing enforcing
+	 * it. One implementation, called from all three, makes that drift
+	 * structurally impossible instead of merely reviewed-for.
+	 *
+	 * The "turn off" branches called from `onPrimary` below rely on `mode()`'s
+	 * priority order to know their state going in — e.g. `mode() === 'inspecting'`
+	 * only holds when the inspector is on and nothing frozen it — so re-running
+	 * the full toggle (rather than a bespoke turn-off) is safe: the redundant
+	 * `resolver.cancel()` / `freeze.release()` calls it makes are no-ops when
+	 * there is nothing to cancel or release.
+	 */
+	const actions = {
+		toggleInspector: (): void => {
 			const next = !store.active();
 			store.setActive(next);
 			if (!next) {
@@ -377,14 +379,13 @@ const mountUi = (options: MountOptions): (() => void) => {
 				freeze.release();
 			}
 		},
-		inspectorActive: store.active,
-		toggleFreeze: () => {
+		toggleFreeze: (): void => {
 			const next = !store.frozen();
 			store.setFrozen(next);
 			if (next) freeze.engage();
 			else freeze.release();
 		},
-		toggleComments: () => {
+		toggleComments: (): void => {
 			if (session.mode() === 'off') {
 				if (settings.hidden()) settings.setHidden(false);
 				session.point();
@@ -394,20 +395,32 @@ const mountUi = (options: MountOptions): (() => void) => {
 				store.setContext(null);
 			}
 		},
+		copyContext: (): void => {
+			const context = store.context();
+			const picked = store.selection();
+			void copyContexts(picked.length > 0 ? picked : context ? [context] : []);
+		},
+	};
+
+	const commands = createCommands({
+		toggleInspector: actions.toggleInspector,
+		inspectorActive: store.active,
+		toggleFreeze: actions.toggleFreeze,
+		toggleComments: actions.toggleComments,
 		openCommentCount: () => comments.visible().length,
 		runAudit: () => void runAudit(),
-		findingCount: () => findings.findings().length,
+		// countFor('a11y'), not findings().length: the palette badge and the
+		// "Copiar los hallazgos" enablement are both about the accessibility
+		// audit specifically, and the store also carries Open Graph findings —
+		// counting everything made an Open Graph scan light up the a11y badge.
+		findingCount: () => findings.countFor('a11y'),
 		inspectOpenGraph: () => void inspectOpenGraph(),
 		openInEditor: () => {
 			const source = store.context()?.source;
 			if (source) void openInEditor(source);
 		},
 		hasSource: () => Boolean(store.context()?.source),
-		copyContext: () => {
-			const context = store.context();
-			const picked = store.selection();
-			void copyContexts(picked.length > 0 ? picked : context ? [context] : []);
-		},
+		copyContext: actions.copyContext,
 		hasContext: () => store.selection().length > 0 || store.context() !== null,
 		copyFindings: () => void copyFindings(findings.visible()),
 		selectionCount: () => store.selection().length,
@@ -437,29 +450,28 @@ const mountUi = (options: MountOptions): (() => void) => {
 	 * the only always-visible control the least predictable one.
 	 */
 	const onPrimary = (): void => {
+		// Disabled means the pill should not respond at all — CSS already hides
+		// it via `data-lt-hidden`, but a test (or a click that lands mid-transition
+		// in a real browser) can still reach this handler directly.
+		if (!settings.available()) return;
 		switch (mode()) {
 			case 'commenting':
-				session.off();
-				store.setHovered(null);
-				store.setContext(null);
+				actions.toggleComments();
 				return;
 			case 'freeze':
-				store.setFrozen(false);
-				freeze.release();
+				actions.toggleFreeze();
 				return;
 			case 'selecting':
 				store.clearSelection();
 				return;
 			case 'inspecting':
-				store.setActive(false);
-				resolver.cancel();
+				actions.toggleInspector();
 				return;
 			case 'open-graph':
 				setPanel('none');
 				return;
 			default:
-				if (settings.hidden()) settings.setHidden(false);
-				session.point();
+				actions.toggleComments();
 		}
 	};
 
@@ -551,17 +563,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 			!typing(event)
 		) {
 			event.preventDefault();
-			if (session.mode() === 'off') {
-				// Starting an interactive mode while the chrome is hidden would leave
-				// the cursor changed with nothing on screen to explain it. Asking for
-				// the mode is asking for the toolbar back.
-				if (settings.hidden()) settings.setHidden(false);
-				session.point();
-			} else {
-				session.off();
-				store.setHovered(null);
-				store.setContext(null);
-			}
+			actions.toggleComments();
 			return;
 		}
 
@@ -570,16 +572,30 @@ const mountUi = (options: MountOptions): (() => void) => {
 
 		if (event.altKey && event.key.toLowerCase() === toggleKey) {
 			event.preventDefault();
-			const next = !store.active();
-			store.setActive(next);
-			if (!next) {
-				resolver.cancel();
-				freeze.release();
-			}
+			actions.toggleInspector();
 			return;
 		}
 
-		if (!store.active()) return;
+		// ⌘C / ⌘⇧C above the `store.active()` gate below: copying a selection or
+		// the last audit's findings has nothing to do with whether the inspector
+		// happens to be on right now — an audit run from the palette, with the
+		// inspector never touched, still has findings worth copying.
+		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c') {
+			event.preventDefault();
+			if (event.shiftKey) {
+				void copyFindings(findings.visible());
+				return;
+			}
+			actions.copyContext();
+			return;
+		}
+
+		// Guards against both at once: nothing below is a shortcut that should
+		// fire while the caret is in the palette's search box (or the host app's
+		// own field) — `a`, `f` and the arrows all double as ordinary characters
+		// or as the palette's own row navigation, and letting the inspector claim
+		// them first swallowed the keystroke before either place saw it.
+		if (!store.active() || typing(event)) return;
 
 		switch (event.key) {
 			case 'Escape': {
@@ -607,26 +623,12 @@ const mountUi = (options: MountOptions): (() => void) => {
 			}
 			case 'f':
 			case 'F': {
-				const next = !store.frozen();
-				store.setFrozen(next);
-				if (next) freeze.engage();
-				else freeze.release();
+				event.preventDefault();
+				actions.toggleFreeze();
 				return;
 			}
 			default:
 				break;
-		}
-
-		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c') {
-			event.preventDefault();
-			if (event.shiftKey) {
-				void copyFindings(findings.visible());
-				return;
-			}
-			const context = store.context();
-			const picked = store.selection();
-			const pending = picked.length > 0 ? picked : context ? [context] : [];
-			void copyContexts(pending);
 		}
 	});
 
@@ -704,13 +706,23 @@ const mountUi = (options: MountOptions): (() => void) => {
 				mode,
 				badge: () => comments.visible().length,
 				onPrimary,
-				onMenu: () => setPanel(panel() === 'palette' ? 'none' : 'palette'),
+				onMenu: () => {
+					// Same reasoning as `onPrimary`: CSS already hides the button, this
+					// is the belt to its suspenders.
+					if (!settings.available()) return;
+					setPanel(panel() === 'palette' ? 'none' : 'palette');
+				},
 				onAnchorChange: markBottomAnchor,
 			},
 			shadow,
 		);
 		createEffect(() => {
-			if (settings.hidden()) host.setAttribute('data-lt-hidden', '');
+			// Disabled draws nothing, same as hidden — both reuse the `[hidden]`-style
+			// rule that keeps the toast exempt, since `disableFor` announces through
+			// it on its way out. Without folding availability in here, "Deshabilitar
+			// en esta sesión" only turned off the keyboard: the pill stayed on
+			// screen, fully clickable, still swallowing the host page's clicks.
+			if (settings.hidden() || !settings.available()) host.setAttribute('data-lt-hidden', '');
 			else host.removeAttribute('data-lt-hidden');
 		});
 		createCommentsView(comments, session, shadow, {

@@ -1,4 +1,5 @@
 import { createEffect, createSignal, onCleanup, type Accessor } from 'solid-js';
+import { guard } from '../guard.js';
 import { searchCommands, SECTIONS, type Command } from './commands.js';
 import { element } from './dom.js';
 import { icon } from './icons.js';
@@ -44,7 +45,10 @@ export const createPaletteView = (source: PaletteSource, root: ShadowRoot): void
 	const runAt = (index: number): void => {
 		const command = visible[index];
 		if (!command || !command.enabled()) return;
-		command.run();
+		// A command's `run` is arbitrary code from the rest of the overlay — the
+		// keyboard path has always run behind `guard()`, and a palette row is no
+		// less able to throw than a shortcut is.
+		guard(command.run)();
 		source.close();
 	};
 
@@ -110,7 +114,6 @@ export const createPaletteView = (source: PaletteSource, root: ShadowRoot): void
 		if (!source.open()) return;
 		const all = source.commands();
 		const found = searchCommands(all, query());
-		visible = found;
 
 		quick.replaceChildren();
 		for (const command of all.filter((entry) => entry.quick)) {
@@ -123,24 +126,36 @@ export const createPaletteView = (source: PaletteSource, root: ShadowRoot): void
 			if (count !== null) button.append(element('span', 'lt-pill-badge', String(count)));
 			button.addEventListener('click', () => {
 				if (!command.enabled()) return;
-				command.run();
+				guard(command.run)();
 				source.close();
 			});
 			quick.append(button);
 		}
 
+		// Filled in render order below, section by section, rather than reused
+		// from `found` (ranking order) directly. The two orders disagree whenever
+		// a query's best match sits in a later section — a search for "o" ranks
+		// Open Graph first, but it still renders under "diagnóstico", after
+		// everything in "inspección". Indexing `found` made the cursor land on a
+		// row nowhere near the one the eye would call "first": arrowing has to
+		// move through rows in the order a person actually sees them, and Enter
+		// has to run whichever row that leaves highlighted.
+		const rows: Command[] = [];
+
 		list.replaceChildren();
-		empty.hidden = found.length > 0;
 		for (const section of SECTIONS) {
 			const inSection = found.filter((entry) => entry.section === section);
 			if (inSection.length === 0) continue;
 			list.append(element('h3', 'lt-palette-section', section));
 			for (const command of inSection) {
+				const rowIndex = rows.length;
+				rows.push(command);
+
 				const row = element('button', 'lt-palette-row');
 				row.type = 'button';
 				const enabled = command.enabled();
 				if (!enabled) row.setAttribute('data-disabled', '');
-				if (found.indexOf(command) === cursor()) row.setAttribute('data-active', '');
+				if (rowIndex === cursor()) row.setAttribute('data-active', '');
 
 				const glyph = element('span', 'lt-palette-icon');
 				glyph.innerHTML = icon(command.icon);
@@ -156,10 +171,13 @@ export const createPaletteView = (source: PaletteSource, root: ShadowRoot): void
 					row.append(element('kbd', 'lt-palette-key', command.shortcut));
 				}
 
-				row.addEventListener('click', () => runAt(found.indexOf(command)));
+				row.addEventListener('click', () => runAt(rowIndex));
 				list.append(row);
 			}
 		}
+
+		visible = rows;
+		empty.hidden = rows.length > 0;
 	});
 
 	onCleanup(() => {

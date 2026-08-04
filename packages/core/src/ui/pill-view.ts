@@ -1,4 +1,5 @@
 import { createEffect, onCleanup, type Accessor } from 'solid-js';
+import { guard } from '../guard.js';
 import { MODE_ICON, MODE_LABEL, type ActiveMode } from './active-mode.js';
 import { icon } from './icons.js';
 import { nearestAnchor, readAnchor, writeAnchor, type PillAnchor } from './pill-position.js';
@@ -139,13 +140,21 @@ export const createPillView = (source: PillSource, root: ShadowRoot): void => {
 		event.stopPropagation();
 	};
 
+	// Guarded here, not just at the keyboard: `onPrimary`/`onMenu` run arbitrary
+	// overlay code (they can end up calling a command's `run`), and a throw from
+	// a button click is exactly as capable of reaching the host page's
+	// `window.onerror` as one from a keystroke. Bound once so cleanup below
+	// removes the same function reference it added.
+	const onPrimaryGuarded = guard(source.onPrimary);
+	const onMenuGuarded = guard(source.onMenu);
+
 	pill.addEventListener('pointerdown', onPointerDown);
 	pill.addEventListener('pointermove', onPointerMove);
 	pill.addEventListener('pointerup', onPointerUp);
 	pill.addEventListener('pointercancel', onPointerCancel);
 	pill.addEventListener('click', onClickCapture, { capture: true });
-	primary.addEventListener('click', source.onPrimary);
-	menu.addEventListener('click', source.onMenu);
+	primary.addEventListener('click', onPrimaryGuarded);
+	menu.addEventListener('click', onMenuGuarded);
 
 	// --------------------------------------------------------------- reactive
 
@@ -172,8 +181,8 @@ export const createPillView = (source: PillSource, root: ShadowRoot): void => {
 		pill.removeEventListener('pointerup', onPointerUp);
 		pill.removeEventListener('pointercancel', onPointerCancel);
 		pill.removeEventListener('click', onClickCapture, { capture: true });
-		primary.removeEventListener('click', source.onPrimary);
-		menu.removeEventListener('click', source.onMenu);
+		primary.removeEventListener('click', onPrimaryGuarded);
+		menu.removeEventListener('click', onMenuGuarded);
 		pill.remove();
 	});
 };
