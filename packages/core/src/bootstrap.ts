@@ -171,10 +171,8 @@ const mountUi = (options: MountOptions): (() => void) => {
 	// Late-bound on purpose: the transport reports back what the agent resolved,
 	// and the store is what applies it, so each needs the other.
 	let commentsRef: CommentStore | null = null;
-	const comments = createCommentStore(
-		createPersistence(),
-		createAgentTransport((ids) => commentsRef?.resolveMany(ids, Date.now())),
-	);
+	const transport = createAgentTransport((ids) => commentsRef?.resolveMany(ids, Date.now()));
+	const comments = createCommentStore(createPersistence(), transport);
 	commentsRef = comments;
 	const session = createCommentSession();
 	const cursor = createTreeCursor();
@@ -759,6 +757,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 	return () => {
 		window.clearTimeout(toastTimer);
 		anchorWatcher.stop();
+		transport.stop();
 		document.removeEventListener('pointermove', onPointerMove);
 		document.removeEventListener('keydown', onKeyDown, { capture: true });
 		document.removeEventListener('click', onClick, { capture: true });

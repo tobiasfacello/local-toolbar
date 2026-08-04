@@ -61,6 +61,8 @@ afterEach(() => {
 	document.body.innerHTML = '';
 	localStorage.clear();
 	sessionStorage.clear();
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
 
@@ -198,6 +200,43 @@ describe('mountOverlay', () => {
 		disableRow?.click();
 
 		expect(host.hasAttribute('data-lt-hidden')).toBe(true);
+	});
+
+	it('takes the transport retry down with it when disposed', async () => {
+		// The transport keeps offering an undelivered set until a daemon answers.
+		// That timer outliving the overlay would go on pushing comments on behalf
+		// of an overlay that is no longer on the page.
+		vi.useFakeTimers();
+		const fetchMock = vi.fn(() => Promise.reject(new TypeError('Failed to fetch')));
+		vi.stubGlobal('fetch', fetchMock);
+		localStorage.setItem(
+			'local-toolbar:comments',
+			JSON.stringify([
+				{
+					id: 'a',
+					body: 'a',
+					status: 'open',
+					createdAt: 1,
+					updatedAt: 1,
+					url: 'http://localhost:8000/',
+					selector: 'body',
+					rect: { x: 0, y: 0, width: 1, height: 1 },
+					viewport: { width: 1, height: 1 },
+					location: null,
+					preview: '<p>x</p>',
+					screenshot: null,
+				},
+			]),
+		);
+
+		const dispose = mount();
+		await vi.advanceTimersByTimeAsync(0);
+		const attempts = fetchMock.mock.calls.length;
+		expect(attempts).toBeGreaterThan(0);
+
+		dispose();
+		await vi.advanceTimersByTimeAsync(120000);
+		expect(fetchMock.mock.calls.length).toBe(attempts);
 	});
 
 	it('never lets a listener error escape into the host page', () => {
