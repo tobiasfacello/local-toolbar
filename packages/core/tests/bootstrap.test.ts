@@ -309,3 +309,42 @@ describe('the command palette', () => {
 		expect(label.hidden).toBe(false);
 	});
 });
+
+describe('copying', () => {
+	/** Dispatches a cancellable key and reports whether the overlay claimed it. */
+	const claimed = (
+		target: EventTarget,
+		key: string,
+		modifiers: Partial<KeyboardEventInit> = {},
+	): boolean => {
+		const event = new KeyboardEvent('keydown', {
+			key,
+			bubbles: true,
+			cancelable: true,
+			...modifiers,
+		});
+		target.dispatchEvent(event);
+		return event.defaultPrevented;
+	};
+
+	it('leaves ⌘C to the page when there is nothing to hand over', () => {
+		// ⌘C is the host page's shortcut first. Claiming it with an empty
+		// selection replaces whatever the user meant to copy with nothing, on
+		// every page the overlay is loaded into — which is all of them, since
+		// the overlay no longer waits to be activated.
+		mount();
+		expect(claimed(document, 'c', { metaKey: true })).toBe(false);
+	});
+
+	it('leaves ⌘C to the page while the caret is in a field', () => {
+		mount();
+		const input = document.createElement('input');
+		document.body.append(input);
+		expect(claimed(input, 'c', { metaKey: true })).toBe(false);
+	});
+
+	it('leaves ⌘⇧C to the page when no audit has run', () => {
+		mount();
+		expect(claimed(document, 'c', { metaKey: true, shiftKey: true })).toBe(false);
+	});
+});

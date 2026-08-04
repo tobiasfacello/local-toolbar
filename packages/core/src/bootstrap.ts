@@ -580,12 +580,20 @@ const mountUi = (options: MountOptions): (() => void) => {
 		// the last audit's findings has nothing to do with whether the inspector
 		// happens to be on right now — an audit run from the palette, with the
 		// inspector never touched, still has findings worth copying.
-		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c') {
-			event.preventDefault();
+		//
+		// But only when we actually have something to hand over. ⌘C is the host
+		// page's shortcut first: taking it while the user is copying their own
+		// selected text, or typing in their own field, replaces what they meant
+		// to copy with nothing. Having something to give is what earns the key.
+		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c' && !typing(event)) {
 			if (event.shiftKey) {
+				if (findings.visible().length === 0) return;
+				event.preventDefault();
 				void copyFindings(findings.visible());
 				return;
 			}
+			if (store.selection().length === 0 && store.context() === null) return;
+			event.preventDefault();
 			actions.copyContext();
 			return;
 		}
