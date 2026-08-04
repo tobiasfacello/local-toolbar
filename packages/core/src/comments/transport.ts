@@ -8,17 +8,18 @@ const CAPTURE = 'local-toolbar:capture';
 export const DAEMON_ORIGIN = 'http://127.0.0.1:7331';
 
 /**
- * Mirrors the open set to the local agent daemon.
+ * How long to wait before offering a failed push again, and the ceiling it
+ * doubles towards.
  *
- * Deliberately silent on failure. The daemon is optional — there may be no
- * agent running, and comments still have to work — so a failed push is a normal
- * state, not an error worth interrupting anyone over. Storage already holds the
- * truth, and the next mutation or reload re-sends the whole set.
- *
- * The full open set goes every time rather than a delta, for the same reason:
- * any single message can be the first one a freshly started daemon receives,
- * and a delta against a state it never had would leave it permanently wrong.
+ * The normal order of work is what makes this necessary: comments get left
+ * while no daemon is running, and the agent is started afterwards to collect
+ * them. Pushing only on mutation and on load lost that entire session — the
+ * browser held the comments, the daemon had never heard of them, and nothing
+ * short of a reload would say so.
  */
+const RETRY_BASE_MS = 2000;
+const RETRY_MAX_MS = 30000;
+
 interface SyncReply {
 	resolvedByAgent?: string[];
 }
@@ -36,9 +37,9 @@ export type AckHandler = (ids: string[]) => void;
 /**
  * Below the daemon's 8 MB body limit, with room for the JSON around the images.
  *
- * See `apps/bridge/src/http.js` — a body past that ceiling is refused whole. The
- * push carries the entire open set on every mutation, so one comment too many
- * would cost the agent every comment, not one image.
+ * See `apps/bridge/src/http.js` — a body past that ceiling is refused whole. A
+ * push carries an origin's entire open set, so one comment too many would cost
+ * the agent every comment on that origin, not one image.
  */
 export const MAX_SYNC_BYTES = 7 * 1024 * 1024;
 
@@ -79,20 +80,70 @@ export const trimForSync = (comments: Comment[]): Comment[] => {
 	return next;
 };
 
+/**
+ * The origin a comment belongs to, which is not necessarily this page's.
+ *
+ * Extension storage is scoped to the extension rather than to an origin, so a
+ * single tab holds every comment the user has left on every localhost port.
+ * Stamping them all with `location.origin` filed them under whichever page
+ * synced last, and syncing from two ports left the daemon holding each comment
+ * twice, once per origin.
+ */
+const originOf = (url: string): string => {
+	try {
+		return new URL(url).origin;
+	} catch {
+		return location.origin;
+	}
+};
+
+const groupByOrigin = (comments: Comment[]): Map<string, Comment[]> => {
+	const groups = new Map<string, Comment[]>();
+	for (const comment of comments) {
+		const origin = originOf(comment.url);
+		const group = groups.get(origin);
+		if (group) group.push(comment);
+		else groups.set(origin, [comment]);
+	}
+	return groups;
+};
+
+/**
+ * Mirrors the open set to the local agent daemon, one PUT per origin.
+ *
+ * Still silent on failure: the daemon is optional, there may be no agent
+ * running, and comments have to work either way — so a failed push is a normal
+ * state, not an error worth interrupting anyone over. What it is no longer is
+ * final. Storage holds the truth and the transport keeps offering it until
+ * something answers.
+ *
+ * The full set for an origin goes every time rather than a delta, for the
+ * reason it always did: any single message can be the first one a freshly
+ * started daemon receives, and a delta against a state it never had would leave
+ * it permanently wrong.
+ */
 export const createAgentTransport = (onAck: AckHandler = () => {}) => {
 	let reachable = false;
+	/** The set waiting to go out. Null once everything has been delivered. */
+	let pending: Comment[] | null = null;
+	let sending = false;
+	let timer: ReturnType<typeof setTimeout> | null = null;
+	let delay = RETRY_BASE_MS;
+	/** Origins the daemon is holding comments for, so they can be emptied later. */
+	let held = new Set<string>();
 
 	const applyAck = (reply: SyncReply | null): void => {
 		const ids = reply?.resolvedByAgent ?? [];
 		if (ids.length > 0) onAck(ids);
 	};
 
-	const push = async (comments: Comment[]): Promise<void> => {
-		const payload = { origin: location.origin, comments: trimForSync(comments) };
+	const deliver = async (origin: string, comments: Comment[]): Promise<boolean> => {
+		// Trimmed per origin, because the ceiling applies to this PUT's body and
+		// each origin gets its own.
+		const payload = { origin, comments: trimForSync(comments) };
 		try {
 			applyAck(await requestViaBridge<SyncReply>(SYNC, payload));
-			reachable = true;
-			return;
+			return true;
 		} catch {
 			// No extension relaying for this page. On the npm path the page and the
 			// daemon are both on localhost, so a direct request works.
@@ -103,17 +154,91 @@ export const createAgentTransport = (onAck: AckHandler = () => {}) => {
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify(payload),
 			});
-			reachable = response.ok;
-			if (response.ok) applyAck((await response.json()) as SyncReply);
+			if (!response.ok) return false;
+			applyAck((await response.json()) as SyncReply);
+			return true;
 		} catch {
-			reachable = false;
+			return false;
 		}
 	};
 
+	/**
+	 * Arms the next attempt, waiting longer after each failure.
+	 *
+	 * An empty set is worth the one attempt it already got, not an indefinite
+	 * one: there is nothing an agent could be waiting for. Every dev page running
+	 * the overlay with no comments syncs exactly that at load, and retrying it
+	 * would put a failing request on someone else's app every few seconds for the
+	 * lifetime of the tab.
+	 */
+	const schedule = (): void => {
+		if (timer !== null || pending === null) return;
+		if (pending.length === 0 && held.size === 0) return;
+		timer = setTimeout(() => {
+			timer = null;
+			delay = Math.min(delay * 2, RETRY_MAX_MS);
+			void flush();
+		}, delay);
+	};
+
+	const flush = async (): Promise<void> => {
+		if (sending || pending === null) return;
+		sending = true;
+		const going = pending;
+		pending = null;
+
+		const groups = groupByOrigin(going);
+		// An origin whose last open comment is gone still has to be told. The
+		// daemon replaces an origin wholesale and never drops one on its own, so
+		// one that simply stopped appearing would keep its comments forever.
+		for (const origin of held) if (!groups.has(origin)) groups.set(origin, []);
+
+		let landed = true;
+		const delivered = new Set<string>();
+		for (const [origin, comments] of groups) {
+			if (await deliver(origin, comments)) {
+				if (comments.length > 0) delivered.add(origin);
+			} else {
+				landed = false;
+			}
+		}
+
+		sending = false;
+		// Having nothing to send is not evidence either way about the daemon.
+		if (groups.size > 0) reachable = landed;
+
+		if (landed) {
+			held = delivered;
+			delay = RETRY_BASE_MS;
+			// A mutation that arrived mid-flight is newer than what just went out.
+			if (pending !== null) void flush();
+			return;
+		}
+
+		// Keep this set for the retry, unless a newer one arrived while the
+		// attempt was in flight — that one supersedes it.
+		if (pending === null) pending = going;
+		schedule();
+	};
+
 	return {
-		sync: (comments: Comment[]): void => void push(comments),
+		sync: (comments: Comment[]): void => {
+			pending = comments;
+			void flush();
+		},
 		/** Whether the last push landed. Surfaced so the UI can say "no agent listening". */
 		reachable: (): boolean => reachable,
+		/**
+		 * Drops any armed retry.
+		 *
+		 * The overlay can be unmounted while one is waiting, and a timer that
+		 * outlives it would go on pushing a set nobody owns any more.
+		 */
+		stop: (): void => {
+			if (timer !== null) clearTimeout(timer);
+			timer = null;
+			pending = null;
+		},
 	};
 };
 

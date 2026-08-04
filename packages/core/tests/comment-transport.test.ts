@@ -1,76 +1,273 @@
-import { describe, expect, it } from 'vitest';
-import { MAX_SYNC_BYTES, trimForSync } from '../src/comments/transport.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+	createAgentTransport,
+	MAX_SYNC_BYTES,
+	trimForSync,
+} from '../src/comments/transport.js';
 import type { Comment } from '../src/comments/types.js';
 
-const comment = (id: string, createdAt: number, dataLength: number): Comment => ({
+const comment = (id: string, url: string): Comment => ({
 	id,
-	body: 'b',
+	body: id,
 	status: 'open',
-	createdAt,
-	updatedAt: createdAt,
-	url: 'http://x/',
-	selector: 'div',
+	createdAt: 1,
+	updatedAt: 1,
+	url,
+	selector: 'body > p:nth-of-type(1)',
 	rect: { x: 0, y: 0, width: 1, height: 1 },
-	viewport: { width: 1, height: 1 },
+	viewport: { width: 100, height: 100 },
 	location: null,
-	preview: '<div>',
+	preview: '<p>x</p>',
 	screenshot: null,
-	attachments: [
-		{
-			id: `${id}-a`,
-			name: null,
-			mime: 'image/webp',
-			width: 1,
-			height: 1,
-			data: 'd'.repeat(dataLength),
-		},
-	],
+	attachments: [],
 });
 
-/** Two of these together are over the ceiling; one alone is not. */
-const heavy = Math.ceil(MAX_SYNC_BYTES * 0.6);
+interface Push {
+	origin: string;
+	comments: Comment[];
+}
+
+/** Every PUT the transport made, in order, already parsed. */
+let pushes: Push[] = [];
+/** Whether the daemon is listening. Flipping it mid-test is the point. */
+let listening = false;
+/** What the daemon answers with, so the ack path can be exercised. */
+let reply: unknown = {};
+
+beforeEach(() => {
+	vi.useFakeTimers();
+	pushes = [];
+	listening = false;
+	reply = {};
+	vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
+		if (!listening) return Promise.reject(new TypeError('Failed to fetch'));
+		pushes.push(JSON.parse(String(init.body)) as Push);
+		return Promise.resolve({ ok: true, json: async () => reply } as Response);
+	});
+});
+
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+});
+
+/** Lets the in-flight pushes settle without advancing the retry clock. */
+const settle = () => vi.advanceTimersByTimeAsync(0);
+
+const ids = (push: Push) => push.comments.map((item) => item.id);
+
+describe('grouping by origin', () => {
+	it('files each comment under the origin of its own page', async () => {
+		// Extension storage is global to the extension, not per origin, so one tab
+		// holds comments from every localhost port the user has visited. Stamping
+		// them all with the current tab's origin files them under whichever page
+		// happened to sync last.
+		listening = true;
+		const transport = createAgentTransport();
+
+		transport.sync([
+			comment('a', 'http://localhost:8000/'),
+			comment('b', 'http://localhost:5173/'),
+			comment('c', 'http://localhost:8000/#/r/xyz'),
+		]);
+		await settle();
+
+		expect(pushes.map((push) => [push.origin, ids(push)])).toEqual([
+			['http://localhost:8000', ['a', 'c']],
+			['http://localhost:5173', ['b']],
+		]);
+	});
+
+	it('empties an origin once its last open comment is gone', async () => {
+		// The daemon replaces an origin wholesale on every sync. An origin that
+		// stops appearing would otherwise keep its comments there forever.
+		listening = true;
+		const transport = createAgentTransport();
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+		pushes = [];
+
+		transport.sync([]);
+		await settle();
+
+		expect(pushes).toEqual([{ origin: 'http://localhost:8000', comments: [] }]);
+	});
+
+	it('falls back to the current page for a comment with an unparseable url', async () => {
+		listening = true;
+		const transport = createAgentTransport();
+
+		transport.sync([comment('a', 'not a url')]);
+		await settle();
+
+		expect(pushes.map((push) => push.origin)).toEqual([location.origin]);
+	});
+});
+
+describe('reaching a daemon that started later', () => {
+	it('keeps trying until the daemon is listening', async () => {
+		// The reported failure: comments left before `local-toolbar mcp` was
+		// running never reached it, because the only pushes are on mutation and
+		// on load, and both had already happened.
+		const transport = createAgentTransport();
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+		expect(pushes).toEqual([]);
+
+		listening = true;
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(pushes.map(ids)).toEqual([['a']]);
+	});
+
+	it('backs off instead of hammering the port', async () => {
+		const transport = createAgentTransport();
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+
+		// Four windows of the base delay reach the third attempt, not the fourth:
+		// 2s, then 4s, then 8s.
+		await vi.advanceTimersByTimeAsync(2000 + 4000);
+		listening = true;
+		await vi.advanceTimersByTimeAsync(8000);
+
+		expect(pushes.map(ids)).toEqual([['a']]);
+	});
+
+	it('sends the newest set when a retry finally lands', async () => {
+		const transport = createAgentTransport();
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+
+		transport.sync([comment('a', 'http://localhost:8000/'), comment('b', 'http://localhost:8000/')]);
+		await settle();
+
+		listening = true;
+		await vi.advanceTimersByTimeAsync(60000);
+
+		expect(pushes.at(-1) && ids(pushes.at(-1) as Push)).toEqual(['a', 'b']);
+	});
+
+	it('stops retrying once a push lands', async () => {
+		listening = true;
+		const transport = createAgentTransport();
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+		const landed = pushes.length;
+
+		await vi.advanceTimersByTimeAsync(120000);
+
+		expect(pushes.length).toBe(landed);
+	});
+
+	it('does not badger an absent daemon when there is nothing to hand over', async () => {
+		// Every dev page with the overlay on and no comments syncs an empty set at
+		// load. Retrying that forever would put a failing request on someone
+		// else's app every few seconds, for nothing an agent could want.
+		const transport = createAgentTransport();
+		transport.sync([]);
+		await settle();
+
+		await vi.advanceTimersByTimeAsync(120000);
+
+		expect(pushes).toEqual([]);
+	});
+
+	it('cancels a pending retry when the overlay unmounts', async () => {
+		const transport = createAgentTransport();
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+
+		transport.stop();
+		listening = true;
+		await vi.advanceTimersByTimeAsync(120000);
+
+		expect(pushes).toEqual([]);
+	});
+});
+
+describe('what the daemon answers', () => {
+	it('hands the agent-side resolutions back to the store', async () => {
+		listening = true;
+		const acked: string[][] = [];
+		const transport = createAgentTransport((resolved) => acked.push(resolved));
+
+		reply = { resolvedByAgent: ['a'] };
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+
+		expect(acked).toEqual([['a']]);
+	});
+
+	it('reports whether the last push landed', async () => {
+		const transport = createAgentTransport();
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+		expect(transport.reachable()).toBe(false);
+
+		listening = true;
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(transport.reachable()).toBe(true);
+	});
+});
 
 describe('pushing more than the daemon accepts', () => {
+	const heavy = (id: string, createdAt: number, dataLength: number): Comment => ({
+		...comment(id, 'http://localhost:8000/'),
+		createdAt,
+		attachments: [
+			{
+				id: `${id}-a`,
+				name: null,
+				mime: 'image/webp',
+				width: 1,
+				height: 1,
+				data: 'd'.repeat(dataLength),
+			},
+		],
+	});
+
+	/** Two of these together are over the ceiling; one alone is not. */
+	const big = Math.ceil(MAX_SYNC_BYTES * 0.6);
+
 	it('leaves a payload that already fits completely alone', () => {
-		const comments = [comment('a', 1, 100), comment('b', 2, 100)];
+		const comments = [heavy('a', 1, 100), heavy('b', 2, 100)];
 		expect(trimForSync(comments)).toEqual(comments);
 	});
 
 	it('sheds image bytes instead of dropping comments', () => {
 		// The daemon refuses an oversized body outright, which would take every
-		// comment with it. Losing pixels beats the agent going blind.
-		const trimmed = trimForSync([comment('old', 1, heavy), comment('new', 2, heavy)]);
-		expect(trimmed).toHaveLength(2);
+		// comment on that origin with it. Losing pixels beats the agent going blind.
+		const trimmed = trimForSync([heavy('old', 1, big), heavy('new', 2, big)]);
 		expect(trimmed.map((entry) => entry.id)).toEqual(['old', 'new']);
 	});
 
 	it('sheds from the oldest first', () => {
 		// The newest comment is the one the user is looking at right now.
-		const trimmed = trimForSync([comment('old', 1, heavy), comment('new', 2, heavy)]);
+		const trimmed = trimForSync([heavy('old', 1, big), heavy('new', 2, big)]);
 		expect(trimmed.find((entry) => entry.id === 'old')?.attachments).toEqual([]);
 		expect(trimmed.find((entry) => entry.id === 'new')?.attachments).toHaveLength(1);
 	});
 
 	it('sheds by age, not by the order it was handed', () => {
-		// visible() sorts, but nothing guarantees the caller does.
-		const trimmed = trimForSync([comment('new', 2, heavy), comment('old', 1, heavy)]);
+		const trimmed = trimForSync([heavy('new', 2, big), heavy('old', 1, big)]);
 		expect(trimmed.find((entry) => entry.id === 'old')?.attachments).toEqual([]);
 		expect(trimmed.find((entry) => entry.id === 'new')?.attachments).toHaveLength(1);
 	});
 
 	it('stops shedding the moment it fits', () => {
-		// Exactly at the ceiling still fits, so stripping the older one is enough
-		// and the newer one keeps its images.
-		const trimmed = trimForSync([comment('old', 1, MAX_SYNC_BYTES), comment('new', 2, MAX_SYNC_BYTES)]);
+		// Exactly at the ceiling still fits, so stripping the older one is enough.
+		const trimmed = trimForSync([
+			heavy('old', 1, MAX_SYNC_BYTES),
+			heavy('new', 2, MAX_SYNC_BYTES),
+		]);
 		expect(trimmed.find((entry) => entry.id === 'new')?.attachments).toHaveLength(1);
 	});
 
 	it('keeps shedding until it fits, even if that means all of them', () => {
-		// One comment on its own over the ceiling: nothing short of stripping every
-		// one of them gets the payload under it.
 		const trimmed = trimForSync([
-			comment('a', 1, MAX_SYNC_BYTES + 1),
-			comment('b', 2, MAX_SYNC_BYTES + 1),
+			heavy('a', 1, MAX_SYNC_BYTES + 1),
+			heavy('b', 2, MAX_SYNC_BYTES + 1),
 		]);
 		expect(trimmed.every((entry) => entry.attachments.length === 0)).toBe(true);
 		expect(trimmed).toHaveLength(2);
@@ -79,9 +276,26 @@ describe('pushing more than the daemon accepts', () => {
 	it('counts the screenshot too, not only the attachments', () => {
 		// The automatic screenshot is a data URI on the same payload; ignoring it
 		// would let the push sail past the ceiling it exists to respect.
-		const one = { ...comment('a', 1, 0), attachments: [], screenshot: 'd'.repeat(heavy) };
-		const two = { ...comment('b', 2, 0), attachments: [], screenshot: 'd'.repeat(heavy) };
-		const trimmed = trimForSync([one, two]);
-		expect(trimmed.find((entry) => entry.id === 'a')?.screenshot).toBeNull();
+		const one = { ...heavy('a', 1, 0), attachments: [], screenshot: 'd'.repeat(big) };
+		const two = { ...heavy('b', 2, 0), attachments: [], screenshot: 'd'.repeat(big) };
+		expect(trimForSync([one, two]).find((entry) => entry.id === 'a')?.screenshot).toBeNull();
+	});
+
+	it('trims each origin separately, since each is its own request', async () => {
+		// The ceiling is on one PUT's body. Weighing the whole set together would
+		// shed images from an origin whose own request was never over the limit.
+		listening = true;
+		const transport = createAgentTransport();
+
+		transport.sync([
+			{ ...heavy('a', 1, big), url: 'http://localhost:8000/' },
+			{ ...heavy('b', 2, big), url: 'http://localhost:5173/' },
+		]);
+		await settle();
+
+		expect(pushes).toHaveLength(2);
+		for (const push of pushes) {
+			expect(push.comments[0].attachments).toHaveLength(1);
+		}
 	});
 });
