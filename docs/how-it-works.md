@@ -482,10 +482,10 @@ el core lo dice en consola.
 Medido con esbuild sobre el bundle real (`pnpm --filter local-toolbar size`):
 
 ```
-bundle: 40.8 KB raw, 15.4 KB gzip (budget 40.0 KB)
+bundle: 100.6 KB raw, 33.0 KB gzip (budget 40.0 KB)
 ```
 
-**15.4 KB gzip**, contra un presupuesto de 40 KB derivado de medir Solid (4.5 KB)
+**33.0 KB gzip**, contra un presupuesto de 40 KB derivado de medir Solid (4.5 KB)
 y bippy (8.4 KB) por separado. El script falla el build si se pasa. Es un bundle
 exclusivo de desarrollo, pero el límite existe para que la extensión de browser
 —que lo inyecta en sitios ajenos— siga siendo viable.

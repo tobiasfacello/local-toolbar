@@ -186,3 +186,45 @@ describe('formatComment', () => {
 		expect(formatComment(keyed)).toContain('in About (key="b")');
 	});
 });
+
+describe('a comment carrying attachments', () => {
+	const withImages = {
+		id: 'c1',
+		body: 'Usá este mockup',
+		status: 'open' as const,
+		createdAt: 1,
+		updatedAt: 1,
+		url: 'http://localhost:5173/about',
+		selector: '#main > h2:nth-of-type(1)',
+		rect: { x: 0, y: 0, width: 10, height: 10 },
+		viewport: { width: 1440, height: 900 },
+		location: {
+			componentName: 'About',
+			source: { fileName: 'src/About.tsx', lineNumber: 24, columnNumber: 6 },
+			listItemKey: null,
+		},
+		preview: '<h2 class="title">Sobre mí</h2>',
+		screenshot: null,
+		attachments: [
+			{ id: 'a', name: null, mime: 'image/webp', width: 1, height: 1, data: 'data:x' },
+			{ id: 'b', name: null, mime: 'image/webp', width: 1, height: 1, data: 'data:y' },
+		],
+	};
+
+	it('counts them on their own line', async () => {
+		// The bridge holds a copy of this format and pins it with its own test. Two
+		// line shapes for one kind of record is exactly what that pairing exists to
+		// prevent.
+		const { formatComment } = await import('../src/engine/format.js');
+		expect(formatComment(withImages)).toBe(
+			'[<h2 class="title">Sobre mí</h2> in About (at src/About.tsx:24:6)]\n' +
+				'  comment — Usá este mockup\n' +
+				'  attachments — 2',
+		);
+	});
+
+	it('says nothing at all when there are none', async () => {
+		const { formatComment } = await import('../src/engine/format.js');
+		expect(formatComment({ ...withImages, attachments: [] })).not.toContain('attachments');
+	});
+});

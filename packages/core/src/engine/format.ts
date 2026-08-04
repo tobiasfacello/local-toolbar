@@ -91,7 +91,15 @@ export const formatComment = (comment: Comment): string => {
 		listItemKey: comment.location?.listItemKey ?? null,
 	});
 	const body = comment.body.split('\n').join('\n  ');
-	return `${location}\n  comment — ${body}`;
+	const lines = [location, `  comment — ${body}`];
+
+	// Mirrored in apps/bridge/src/format.js, which its own test pins against this
+	// one: an agent that learns to read one line shape must never meet a second.
+	if (comment.attachments.length > 0) {
+		lines.push(`  attachments — ${comment.attachments.length}`);
+	}
+
+	return lines.join('\n');
 };
 
 export const formatComments = (comments: Comment[]): string =>

@@ -88,6 +88,18 @@ Lo que hace que valga más que un mensaje suelto es lo que viaja con él:
   comment — Falta el alt de esta imagen
 ```
 
+### Adjuntar imágenes
+
+Pegá con <kbd>⌘V</kbd> o arrastrá un archivo sobre el comentario para sumarle
+referencias: el frame de Figma que dice cómo debería verse, una captura de otra
+parte de la pantalla, cualquier cosa que describir en prosa haría peor. No hay
+zona de drop reservada — aparece sólo cuando estás arrastrando algo.
+
+Entran hasta cuatro imágenes por comentario, hasta 2 MB en total. Lo que ya
+cabe pasa intacto, así que un GIF sigue animado; lo que se pasa de 1600 px se
+redimensiona y se recodifica a WebP. Una imagen que no entra se rechaza con un
+mensaje y nunca se lleva puesto el comentario.
+
 Para que un agente los lea, levantá el puente y agregalo a tu `.mcp.json`:
 
 ```json
@@ -118,6 +130,12 @@ Los comentarios viven en `chrome.storage.local` con la extensión, o en
 capturar la extensión — `captureVisibleTab` devuelve lo que el compositor
 dibujó, mientras que las librerías DOM-a-canvas reimplementan el layout y fallan
 justo en gradientes, `backdrop-filter` y fuentes web.
+
+Las imágenes las escribe el daemon en `~/.local-toolbar/attachments/`, y
+`get_comment` le pasa al agente la ruta en vez del base64: la lee cuando la
+necesita en vez de cargarla en contexto en cada llamada. Resolver un comentario
+libera sus imágenes en el acto, y el daemon barre los archivos que ya no
+referencia nadie cada vez que arranca.
 
 ## Usarlo en tus proyectos
 
