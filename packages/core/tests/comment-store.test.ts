@@ -26,6 +26,7 @@ const draft = (body: string, element: Element, id: string, now: number): Comment
 			listItemKey: null,
 		} as never,
 		screenshot: null,
+		attachments: [],
 		url: PAGE,
 		now,
 		id,

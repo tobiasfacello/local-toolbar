@@ -17,6 +17,7 @@ const comment = (id: string): Comment => ({
 	location: null,
 	preview: '<p>x</p>',
 	screenshot: null,
+	attachments: [],
 });
 
 const memory = (seed: Comment[] = []): CommentPersistence => ({

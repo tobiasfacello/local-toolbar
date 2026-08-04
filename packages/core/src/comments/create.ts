@@ -1,13 +1,14 @@
 import type { ResolvedContext } from '../engine/types.js';
 import { previewElement } from '../engine/preview.js';
 import { buildSelector } from './anchor.js';
-import { flattenContext, type Comment, type CommentRect } from './types.js';
+import { flattenContext, type Attachment, type Comment, type CommentRect } from './types.js';
 
 export interface DraftInput {
 	body: string;
 	element: Element;
 	context: ResolvedContext | null;
 	screenshot: string | null;
+	attachments: Attachment[];
 	url: string;
 	now: number;
 	id: string;
@@ -44,4 +45,5 @@ export const createComment = (input: DraftInput): Comment => ({
 	location: flattenContext(input.context),
 	preview: previewElement(input.element),
 	screenshot: input.screenshot,
+	attachments: input.attachments,
 });

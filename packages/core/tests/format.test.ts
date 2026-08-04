@@ -151,6 +151,7 @@ describe('formatComment', () => {
 		},
 		preview: '<h2 class="title">Sobre mí</h2>',
 		screenshot: null,
+		attachments: [],
 	};
 
 	it('renders the same location line a pick and a finding produce', async () => {

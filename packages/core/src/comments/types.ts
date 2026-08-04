@@ -23,6 +23,23 @@ export interface CommentLocation {
 	listItemKey: string | null;
 }
 
+/**
+ * An image the user attached to a comment.
+ *
+ * `data` is a data URI because the browser is the source of truth and has to
+ * render this with no daemon running. The daemon writes it to disk on sync and
+ * keeps a path instead, which is what the agent ends up reading.
+ */
+export interface Attachment {
+	id: string;
+	/** Original filename. Null when pasted: the clipboard carries no name. */
+	name: string | null;
+	mime: string;
+	width: number;
+	height: number;
+	data: string;
+}
+
 export interface Comment {
 	id: string;
 	body: string;
@@ -48,6 +65,9 @@ export interface Comment {
 
 	/** Data URI. Null on the npm path, where there is no way to capture one. */
 	screenshot: string | null;
+
+	/** Images the user added. Empty is the normal case. */
+	attachments: Attachment[];
 }
 
 /** A comment plus whatever the current page can tell us about it right now. */

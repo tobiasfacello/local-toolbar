@@ -23,11 +23,23 @@ const isComment = (value: unknown): value is Comment => {
  * cannot render, and a single bad record must not take out every pin on the
  * page.
  */
+/**
+ * Storage predates `attachments`, so it is repaired rather than required.
+ *
+ * `isComment` deliberately does not check for it: every comment written before
+ * this version lacks the field, and rejecting those would silently delete every
+ * pin the user already had.
+ */
+const withAttachments = (comment: Comment): Comment => ({
+	...comment,
+	attachments: Array.isArray(comment.attachments) ? comment.attachments : [],
+});
+
 const parse = (raw: string | null): Comment[] => {
 	if (!raw) return [];
 	try {
 		const value: unknown = JSON.parse(raw);
-		return Array.isArray(value) ? value.filter(isComment) : [];
+		return Array.isArray(value) ? value.filter(isComment).map(withAttachments) : [];
 	} catch {
 		return [];
 	}

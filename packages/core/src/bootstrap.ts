@@ -272,6 +272,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 			element: draft.element,
 			context: store.context(),
 			screenshot,
+			attachments: [],
 			url: location.href,
 			now: Date.now(),
 			id: crypto.randomUUID(),
