@@ -33,6 +33,52 @@ interface SyncReply {
  */
 export type AckHandler = (ids: string[]) => void;
 
+/**
+ * Below the daemon's 8 MB body limit, with room for the JSON around the images.
+ *
+ * See `apps/bridge/src/http.js` — a body past that ceiling is refused whole. The
+ * push carries the entire open set on every mutation, so one comment too many
+ * would cost the agent every comment, not one image.
+ */
+export const MAX_SYNC_BYTES = 7 * 1024 * 1024;
+
+const weigh = (comments: Comment[]): number =>
+	comments.reduce(
+		(total, comment) =>
+			total +
+			(comment.screenshot?.length ?? 0) +
+			comment.attachments.reduce((sum, item) => sum + item.data.length, 0),
+		0,
+	);
+
+const stripImages = (comment: Comment): Comment => ({
+	...comment,
+	screenshot: null,
+	attachments: [],
+});
+
+/**
+ * Sheds image bytes, oldest first, until the payload fits.
+ *
+ * The comments themselves always travel. An attachment that crossed once is
+ * already a file on the daemon's disk and stays there, so shedding it usually
+ * costs nothing; the case where it genuinely costs something — a daemon starting
+ * cold behind a backlog this large — still beats the agent seeing no comments at
+ * all. The newest comment keeps its images longest because it is the one the
+ * user is looking at.
+ */
+export const trimForSync = (comments: Comment[]): Comment[] => {
+	let next = comments;
+	if (weigh(next) <= MAX_SYNC_BYTES) return next;
+
+	const oldestFirst = [...comments].sort((a, b) => a.createdAt - b.createdAt);
+	for (const comment of oldestFirst) {
+		next = next.map((entry) => (entry.id === comment.id ? stripImages(entry) : entry));
+		if (weigh(next) <= MAX_SYNC_BYTES) break;
+	}
+	return next;
+};
+
 export const createAgentTransport = (onAck: AckHandler = () => {}) => {
 	let reachable = false;
 
@@ -42,7 +88,7 @@ export const createAgentTransport = (onAck: AckHandler = () => {}) => {
 	};
 
 	const push = async (comments: Comment[]): Promise<void> => {
-		const payload = { origin: location.origin, comments };
+		const payload = { origin: location.origin, comments: trimForSync(comments) };
 		try {
 			applyAck(await requestViaBridge<SyncReply>(SYNC, payload));
 			reachable = true;
