@@ -8,6 +8,7 @@ import { openInEditor } from './actions/open-file.js';
 import { createComment, documentRect } from './comments/create.js';
 import { createPersistence } from './comments/persistence.js';
 import { createCommentSession } from './comments/session.js';
+import type { Attachment } from './comments/types.js';
 import { createCommentStore, type CommentStore } from './comments/store.js';
 import { captureElement, createAgentTransport } from './comments/transport.js';
 import { watchAnchors } from './comments/watch.js';
@@ -263,7 +264,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 	 * page in a different state than the one being commented on. When no channel
 	 * can produce one it stays null, and the `file:line` carries the comment.
 	 */
-	const submitComment = async (body: string): Promise<void> => {
+	const submitComment = async (body: string, attachments: Attachment[]): Promise<void> => {
 		const draft = session.draft();
 		if (!draft) return;
 		const screenshot = await captureElement(documentRect(draft.element));
@@ -272,7 +273,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 			element: draft.element,
 			context: store.context(),
 			screenshot,
-			attachments: [],
+			attachments,
 			url: location.href,
 			now: Date.now(),
 			id: crypto.randomUUID(),
@@ -735,8 +736,9 @@ const mountUi = (options: MountOptions): (() => void) => {
 			else host.removeAttribute('data-lt-hidden');
 		});
 		createCommentsView(comments, session, shadow, {
-			onSubmit: (body) => void submitComment(body),
-			onSaveEdit: (id, body) => comments.edit(id, body, Date.now()),
+			onSubmit: (body, attachments) => void submitComment(body, attachments),
+			onSaveEdit: (id, body, attachments) =>
+				comments.edit(id, body, Date.now(), attachments),
 			onResolve: (id) => {
 				comments.setStatus(id, 'resolved', Date.now());
 				session.point();

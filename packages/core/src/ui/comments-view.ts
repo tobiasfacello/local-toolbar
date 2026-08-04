@@ -1,13 +1,17 @@
 import { createEffect, onCleanup } from 'solid-js';
+import { acceptImages } from '../comments/attachments.js';
+import { hasFiles, imagesFrom } from '../comments/drop.js';
 import type { CommentSession } from '../comments/session.js';
 import type { CommentStore } from '../comments/store.js';
-import type { CommentRect } from '../comments/types.js';
+import type { Attachment, CommentRect } from '../comments/types.js';
 import { formatContext } from '../engine/format.js';
+import { guard } from '../guard.js';
+import { createAttachmentsView } from './attachments-view.js';
 import { icon } from './icons.js';
 
 export interface CommentHandlers {
-	onSubmit(body: string): void;
-	onSaveEdit(id: string, body: string): void;
+	onSubmit(body: string, attachments: Attachment[]): void;
+	onSaveEdit(id: string, body: string, attachments: Attachment[]): void;
 	onResolve(id: string): void;
 	onCopyLink(id: string): void;
 	onConfirmDelete(id: string): void;
@@ -78,7 +82,14 @@ export const createCommentsView = (
 	const send = button('lt-button', 'Send', 'Send comment');
 	send.dataset.variant = 'primary';
 	composerRow.append(hint, send);
-	composer.append(composerWhere, input, composerRow);
+
+	/** Images on the draft, held here because a draft is not a stored comment yet. */
+	let draftAttachments: Attachment[] = [];
+	const composerShots = createAttachmentsView((id) => {
+		draftAttachments = draftAttachments.filter((item) => item.id !== id);
+		composerShots.render(draftAttachments);
+	});
+	composer.append(composerWhere, input, composerShots.root, composerRow);
 
 	// --------------------------------------------------------------- thread
 	const thread = document.createElement('div');
@@ -122,7 +133,33 @@ export const createCommentsView = (
 	deleteItem.dataset.variant = 'danger';
 	menu.append(editItem, deleteItem);
 
-	thread.append(threadHead, bodyText, editInput, shot, editRow, menu);
+	/**
+	 * Images on the comment being edited.
+	 *
+	 * Seeded from the stored comment each time editing starts, so cancelling an
+	 * edit discards image changes exactly the way it discards text changes.
+	 */
+	let editAttachments: Attachment[] = [];
+
+	// Two strips for the same reason the thread has both a <p> and a <textarea>:
+	// reading and editing are different states, and a read-only strip must not
+	// offer a remove button that would edit without an edit.
+	const threadShots = createAttachmentsView(() => {}, { readonly: true });
+	const editShots = createAttachmentsView((id) => {
+		editAttachments = editAttachments.filter((item) => item.id !== id);
+		editShots.render(editAttachments);
+	});
+
+	thread.append(
+		threadHead,
+		bodyText,
+		editInput,
+		shot,
+		threadShots.root,
+		editShots.root,
+		editRow,
+		menu,
+	);
 
 	// ---------------------------------------------------------------- modal
 	const scrim = document.createElement('div');
@@ -148,12 +185,97 @@ export const createCommentsView = (
 
 	root.append(pins, composer, thread, scrim);
 
+	// ----------------------------------------------------------- attachments
+	/**
+	 * Which panel is taking files right now, or null when none is.
+	 *
+	 * Reading a comment is not a moment for attaching to it: the thread only
+	 * accepts images once it is actually in edit mode.
+	 */
+	const target = (): 'composer' | 'edit' | null => {
+		if (session.mode() === 'composing') return 'composer';
+		return session.editing() ? 'edit' : null;
+	};
+
+	const panelFor = (where: 'composer' | 'edit'): HTMLElement =>
+		where === 'composer' ? composer : thread;
+
+	const show = (where: 'composer' | 'edit', message: string | null): void => {
+		if (where === 'composer') composerShots.render(draftAttachments, message);
+		else editShots.render(editAttachments, message);
+	};
+
+	const take = async (files: File[]): Promise<void> => {
+		const where = target();
+		if (where === null || files.length === 0) return;
+		const current = where === 'composer' ? draftAttachments : editAttachments;
+		const { accepted, rejected } = await acceptImages(files, current);
+		if (where === 'composer') draftAttachments = [...current, ...accepted];
+		else editAttachments = [...current, ...accepted];
+		show(where, rejected[0] ?? null);
+	};
+
+	const onPaste = guard((event: Event) => {
+		const files = imagesFrom((event as ClipboardEvent).clipboardData);
+		if (files.length === 0) return;
+		// Only claimed when there is an image on the clipboard, so pasting text
+		// into the comment still behaves like pasting text.
+		event.preventDefault();
+		void take(files);
+	});
+
+	const onDragOver = guard((event: Event) => {
+		const drag = event as DragEvent;
+		const where = target();
+		if (where === null || !hasFiles(drag.dataTransfer)) return;
+		// Without this the drop event never fires at all.
+		event.preventDefault();
+		panelFor(where).dataset.dropping = 'true';
+	});
+
+	const onDragLeave = guard((event: Event) => {
+		const where = target();
+		if (where === null) return;
+		// dragleave fires when the pointer crosses onto a child, too. Only a
+		// departure that lands outside the panel counts as leaving it.
+		const panel = panelFor(where);
+		const next = (event as DragEvent).relatedTarget as Node | null;
+		if (next && panel.contains(next)) return;
+		delete panel.dataset.dropping;
+	});
+
+	const onDrop = guard((event: Event) => {
+		const drag = event as DragEvent;
+		const where = target();
+		if (where === null || !hasFiles(drag.dataTransfer)) return;
+		// Cancelled wherever it landed while a panel is open: a file dropped a few
+		// pixels beside the panel would otherwise navigate the page to that file
+		// and take the unsent draft with it.
+		event.preventDefault();
+		delete panelFor(where).dataset.dropping;
+
+		const files = imagesFrom(drag.dataTransfer);
+		if (files.length === 0) {
+			show(where, 'Sólo se pueden adjuntar imágenes.');
+			return;
+		}
+		void take(files);
+	});
+
+	input.addEventListener('paste', onPaste);
+	editInput.addEventListener('paste', onPaste);
+	document.addEventListener('dragover', onDragOver);
+	document.addEventListener('dragleave', onDragLeave);
+	document.addEventListener('drop', onDrop);
+
 	// ---------------------------------------------------------------- wiring
 	const submit = (): void => {
 		const value = input.value.trim();
 		if (!value) return;
-		handlers.onSubmit(value);
+		handlers.onSubmit(value, draftAttachments);
 		input.value = '';
+		draftAttachments = [];
+		composerShots.render([]);
 	};
 
 	const onSend = () => submit();
@@ -183,6 +305,7 @@ export const createCommentsView = (
 		const comment = id ? store.byId(id) : null;
 		if (!comment) return;
 		editInput.value = comment.body;
+		editAttachments = [...comment.attachments];
 		session.setEditing(true);
 	};
 	const onDeleteClick = () => {
@@ -194,7 +317,7 @@ export const createCommentsView = (
 		const id = session.openId();
 		const value = editInput.value.trim();
 		if (!id || !value) return;
-		handlers.onSaveEdit(id, value);
+		handlers.onSaveEdit(id, value, editAttachments);
 		session.setEditing(false);
 	};
 	const onCancelDelete = () => session.escape();
@@ -302,6 +425,15 @@ export const createCommentsView = (
 		bodyText.hidden = editing;
 		editInput.hidden = !editing;
 		editRow.hidden = !editing;
+
+		// Exactly one strip is live at a time. Driving both from here rather than
+		// from onEditClick keeps them right however editing ends — Save, Cancel, or
+		// Escape unwinding the whole flow — since only this effect sees all three.
+		const id = session.openId();
+		const comment = id ? store.byId(id) : null;
+		editShots.render(editing ? editAttachments : []);
+		threadShots.render(editing ? [] : (comment?.attachments ?? []));
+
 		if (editing) editInput.focus();
 	});
 
@@ -315,6 +447,11 @@ export const createCommentsView = (
 	onCleanup(() => {
 		window.removeEventListener('scroll', schedulePaint, { capture: true });
 		window.removeEventListener('resize', schedulePaint);
+		document.removeEventListener('dragover', onDragOver);
+		document.removeEventListener('dragleave', onDragLeave);
+		document.removeEventListener('drop', onDrop);
+		input.removeEventListener('paste', onPaste);
+		editInput.removeEventListener('paste', onPaste);
 		send.removeEventListener('click', onSend);
 		input.removeEventListener('keydown', onComposerKey);
 		resolveButton.removeEventListener('click', onResolveClick);
