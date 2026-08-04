@@ -152,3 +152,89 @@ describe('comment store', () => {
 		expect(sync.mock.calls[0]?.[0]).toHaveLength(2);
 	});
 });
+
+describe('what resolving costs', () => {
+	const withImages = (id: string, status: 'open' | 'resolved', updatedAt: number): Comment => ({
+		id,
+		body: 'b',
+		status,
+		createdAt: 1,
+		updatedAt,
+		url: PAGE,
+		selector: 'div',
+		rect: { x: 0, y: 0, width: 1, height: 1 },
+		viewport: { width: 1, height: 1 },
+		location: null,
+		preview: '<div>',
+		screenshot: 'data:image/png;base64,AAAA',
+		attachments: [
+			{ id: 'a1', name: null, mime: 'image/webp', width: 1, height: 1, data: 'data:huge' },
+		],
+	});
+
+	it('drops the images the moment a comment is resolved', async () => {
+		// Nothing in the package reads a resolved comment, so its images are dead
+		// weight from that instant on — and with attachments that dead weight is
+		// megabytes, not kilobytes.
+		const comments = createCommentStore(memory([withImages('a', 'open', 10)]));
+		await comments.load(PAGE);
+		comments.setStatus('a', 'resolved', 20);
+
+		expect(comments.byId('a')?.attachments).toEqual([]);
+		expect(comments.byId('a')?.screenshot).toBeNull();
+		// The text and the location are the whole point of keeping the record.
+		expect(comments.byId('a')?.body).toBe('b');
+	});
+
+	it('drops them just the same when the agent is the one resolving', async () => {
+		const comments = createCommentStore(memory([withImages('a', 'open', 10)]));
+		await comments.load(PAGE);
+		comments.resolveMany(['a'], 20);
+
+		expect(comments.byId('a')?.attachments).toEqual([]);
+		expect(comments.byId('a')?.screenshot).toBeNull();
+	});
+
+	it('purges resolved comments past the retention window at load', async () => {
+		const now = 1_000_000_000;
+		const week = 7 * 24 * 60 * 60 * 1000;
+		const comments = createCommentStore(
+			memory([
+				withImages('old', 'resolved', now - week - 1),
+				withImages('recent', 'resolved', now - 1000),
+				withImages('open', 'open', now - week - 1),
+			]),
+		);
+
+		await comments.load(PAGE, now);
+
+		expect(comments.byId('old')).toBeNull();
+		expect(comments.byId('recent')).not.toBeNull();
+		// An open comment is never purged, however old it is.
+		expect(comments.byId('open')).not.toBeNull();
+	});
+
+	it('writes the purge back so it is not redone on every load', async () => {
+		const now = 1_000_000_000;
+		const store = memory([
+			withImages('old', 'resolved', now - 8 * 24 * 60 * 60 * 1000),
+			withImages('open', 'open', 1),
+		]);
+		const comments = createCommentStore(store);
+
+		await comments.load(PAGE, now);
+
+		expect(store.saved.at(-1)?.map((entry) => entry.id)).toEqual(['open']);
+	});
+
+	it('does not rewrite storage when there was nothing to purge', async () => {
+		// load runs on every page view. A save on each one would rewrite the whole
+		// comment set for no change at all.
+		const store = memory([withImages('open', 'open', 1)]);
+		const comments = createCommentStore(store);
+
+		await comments.load(PAGE, 1000);
+
+		expect(store.saved).toHaveLength(0);
+	});
+});

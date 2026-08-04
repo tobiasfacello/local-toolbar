@@ -1,6 +1,27 @@
 import { createSignal } from 'solid-js';
 import { resolveAnchor } from './anchor.js';
-import type { AnchoredComment, Comment, CommentStatus } from './types.js';
+import type { AnchoredComment, Attachment, Comment, CommentStatus } from './types.js';
+
+/**
+ * Resolving, and letting go of the images at the same time.
+ *
+ * Nothing in this package reads a resolved comment — `visible()` filters them
+ * out and no other view asks for them — so from the instant it is resolved its
+ * screenshot and attachments are pure cost. With attachments that cost is
+ * megabytes against a 10 MB extension quota, not the kilobytes it used to be.
+ * The text and the source location stay: they are what makes the record worth
+ * keeping at all.
+ */
+const released = (comment: Comment, now: number): Comment => ({
+	...comment,
+	status: 'resolved',
+	updatedAt: now,
+	screenshot: null,
+	attachments: [],
+});
+
+/** How long a resolved comment survives before it is dropped entirely. */
+const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * Where comments live between reloads, and how they reach the agent.
@@ -88,12 +109,23 @@ export const createCommentStore = (
 		setAnchors(found);
 	};
 
-	const load = async (url: string = location.href): Promise<void> => {
+	/**
+	 * Loads, and takes out the resolved comments nobody will ever read again.
+	 *
+	 * Keeping a short tail is what stops resolving from being destructive without
+	 * warning — deleting has a confirmation modal, resolving does not. Keeping it
+	 * forever is the leak this closes.
+	 */
+	const load = async (url: string = location.href, now: number = Date.now()): Promise<void> => {
 		const stored = await persistence.load();
-		setComments(stored);
+		const kept = stored.filter(
+			(comment) => comment.status === 'open' || now - comment.updatedAt < RETENTION_MS,
+		);
+		setComments(kept);
 		setLoaded(true);
 		reanchor(url);
-		transport.sync(stored.filter((comment) => comment.status === 'open'));
+		if (kept.length !== stored.length) void persistence.save(kept);
+		transport.sync(kept.filter((comment) => comment.status === 'open'));
 	};
 
 	const add = (comment: Comment, element: Element | null): void => {
@@ -103,10 +135,16 @@ export const createCommentStore = (
 		}
 	};
 
-	const edit = (id: string, body: string, now: number): void => {
+	/**
+	 * `attachments` is optional so that omitting it leaves them alone: a caller
+	 * that only knows about the body must not silently wipe the images.
+	 */
+	const edit = (id: string, body: string, now: number, attachments?: Attachment[]): void => {
 		commit(
 			comments().map((comment) =>
-				comment.id === id ? { ...comment, body, updatedAt: now } : comment,
+				comment.id === id
+					? { ...comment, body, updatedAt: now, ...(attachments ? { attachments } : {}) }
+					: comment,
 			),
 		);
 	};
@@ -114,7 +152,11 @@ export const createCommentStore = (
 	const setStatus = (id: string, status: CommentStatus, now: number): void => {
 		commit(
 			comments().map((comment) =>
-				comment.id === id ? { ...comment, status, updatedAt: now } : comment,
+				comment.id !== id
+					? comment
+					: status === 'resolved'
+						? released(comment, now)
+						: { ...comment, status, updatedAt: now },
 			),
 		);
 	};
@@ -134,7 +176,7 @@ export const createCommentStore = (
 		commit(
 			comments().map((comment) =>
 				wanted.has(comment.id) && comment.status === 'open'
-					? { ...comment, status: 'resolved' as const, updatedAt: now }
+					? released(comment, now)
 					: comment,
 			),
 		);
