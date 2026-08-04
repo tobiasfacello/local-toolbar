@@ -186,3 +186,50 @@ describe('the palette', () => {
 		expect(shadow.querySelector('.lt-palette')).toBe(null);
 	});
 });
+
+describe('a command that throws', () => {
+	/**
+	 * The overlay lives inside someone else's app. A command's `run` is arbitrary
+	 * code from the rest of the overlay, and an uncaught throw from a click
+	 * handler reaches the host page's `window.onerror` — taking their page down
+	 * because our own code failed is the worst outcome available to us.
+	 *
+	 * These assert on the containment itself, not on the absence of a crash:
+	 * jsdom reports a listener's throw out of band rather than re-throwing from
+	 * `.click()`, so a test that merely called it would pass unguarded too.
+	 */
+	const boom = (): never => {
+		throw new Error('command exploded');
+	};
+
+	it('is contained when run from a row, and still closes the palette', () => {
+		const recovered = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const { rows, close } = mountPalette([command({ run: boom })]);
+		rows()[0].click();
+		expect(recovered).toHaveBeenCalledWith(
+			'[local-toolbar] recovered from an unexpected error',
+			expect.any(Error),
+		);
+		// The panel must not be left open over a command that already failed.
+		expect(close).toHaveBeenCalledTimes(1);
+		recovered.mockRestore();
+	});
+
+	it('is contained when run from a quick button', () => {
+		const recovered = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const { shadow, close } = mountPalette([command({ quick: true, run: boom })]);
+		(shadow.querySelector('.lt-palette-quick-button') as HTMLButtonElement).click();
+		expect(recovered).toHaveBeenCalledTimes(1);
+		expect(close).toHaveBeenCalledTimes(1);
+		recovered.mockRestore();
+	});
+
+	it('is contained when run with Enter', () => {
+		const recovered = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const { search, close } = mountPalette([command({ run: boom })]);
+		search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+		expect(recovered).toHaveBeenCalledTimes(1);
+		expect(close).toHaveBeenCalledTimes(1);
+		recovered.mockRestore();
+	});
+});

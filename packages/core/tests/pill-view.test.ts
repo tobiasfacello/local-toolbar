@@ -208,3 +208,41 @@ describe('the pill', () => {
 		expect(shadow.querySelector('.lt-pill')).toBe(null);
 	});
 });
+
+describe('a pill button whose handler throws', () => {
+	// Same containment rule as the palette's rows: the pill is an interactive
+	// surface on someone else's page, and its buttons end up calling the very
+	// same command code. A throw from one must not reach the host's onerror.
+	const boom = (): never => {
+		throw new Error('handler exploded');
+	};
+
+	it('does not let the throw reach the host page', () => {
+		const recovered = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const host = document.createElement('div');
+		const shadow = host.attachShadow({ mode: 'open' });
+		document.body.append(host);
+		createRoot(() =>
+			createPillView(
+				{
+					mode: () => 'idle',
+					badge: () => 0,
+					onPrimary: boom,
+					onMenu: boom,
+					onAnchorChange: vi.fn(),
+				},
+				shadow as unknown as ShadowRoot,
+			),
+		);
+		(shadow.querySelector('.lt-pill-primary') as HTMLButtonElement).click();
+		(shadow.querySelector('.lt-pill-menu') as HTMLButtonElement).click();
+		// Asserting the guard's own message, not a call count: jsdom reports an
+		// uncaught listener throw through console.error itself, so counting calls
+		// passes whether or not anything caught it.
+		const contained = recovered.mock.calls.filter(
+			([message]) => message === '[local-toolbar] recovered from an unexpected error',
+		);
+		expect(contained).toHaveLength(2);
+		recovered.mockRestore();
+	});
+});
