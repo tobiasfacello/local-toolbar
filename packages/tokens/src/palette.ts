@@ -41,7 +41,8 @@ export const palette = {
  *
  * Visibility does NOT come from this colour, which is why dropping the
  * saturation is safe. Measured against white, near-white, mid grey, near-black
- * and black, its worst case is 1.72:1. See HALO_DARK / HALO_LIGHT for what
+ * and black, its worst case is 1.57:1 (against near-white, #f5f5f5 — white
+ * itself is a close second at 1.71:1). See HALO_DARK / HALO_LIGHT for what
  * actually makes the highlight visible.
  */
 export const SELECTION = palette.dark.primary;
