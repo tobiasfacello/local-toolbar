@@ -32,7 +32,14 @@ export const formatComment = (comment) => {
 				` (at ${formatSource(location.source)})]`
 			: `[${comment.preview} — no React source available]`;
 	const body = String(comment.body).split('\n').join('\n  ');
-	return `${head}\n  comment — ${body}`;
+	const lines = [head, `  comment — ${body}`];
+
+	// A count, not the paths. A listing should not make an agent read locations
+	// it may have no interest in; get_comment is where the paths belong.
+	const count = (comment.attachments ?? []).length;
+	if (count > 0) lines.push(`  attachments — ${count}`);
+
+	return lines.join('\n');
 };
 
 export const formatComments = (comments) => comments.map(formatComment).join('\n');

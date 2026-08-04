@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -355,20 +355,172 @@ describe('mcp', () => {
 		expect(await store.list({})).toHaveLength(0);
 	});
 
-	it('returns the screenshot as an image block when one was captured', async () => {
+	it('returns the screenshot as a path once it has been written to disk', async () => {
+		// It used to come back as an inline image block. A path costs the agent no
+		// context until it decides it wants to look, and can be handed to another
+		// tool as-is.
 		const store = createStore(path);
 		await store.sync('http://localhost:5173', [
 			comment({ id: 'a', screenshot: 'data:image/png;base64,AAAA' }),
 		]);
 		const result = await callTool(store, 'get_comment', { id: 'a' });
-		expect(result.content.map((part: { type: string }) => part.type)).toEqual([
-			'text',
-			'image',
-		]);
-		expect(result.content[1].data).toBe('AAAA');
+
+		expect(result.content.map((part: { type: string }) => part.type)).toEqual(['text']);
+		expect(result.content[0].text).toContain('a-screenshot.png');
 	});
 
 	it('declares an input schema for every tool', () => {
 		for (const tool of TOOLS) expect(tool.inputSchema.type).toBe('object');
+	});
+});
+
+describe('attachments on disk', () => {
+	const withImages = (id = 'c1') =>
+		comment({
+			id,
+			screenshot: 'data:image/png;base64,QUFB',
+			attachments: [
+				{
+					id: `${id}-att`,
+					name: 'ref.webp',
+					mime: 'image/webp',
+					width: 4,
+					height: 4,
+					data: 'data:image/webp;base64,QUFB',
+				},
+			],
+		});
+
+	it('writes each image once and keeps the path, not the bytes', async () => {
+		const store = createStore(path);
+		await store.sync('http://localhost:5173', [withImages()]);
+
+		expect((await readdir(join(dir, 'attachments'))).sort()).toEqual([
+			'c1-att.webp',
+			'c1-screenshot.png',
+		]);
+
+		// comments.json is read and rewritten on every single sync, so it must not
+		// grow by the size of the images.
+		expect(await readFile(path, 'utf8')).not.toContain('base64');
+
+		const stored = await store.get('c1');
+		expect(stored.attachments[0].path).toContain('c1-att.webp');
+		expect(stored.attachments[0].data).toBeUndefined();
+		expect(stored.screenshotPath).toContain('c1-screenshot.png');
+		expect(stored.screenshot).toBeUndefined();
+	});
+
+	it('does not rewrite a file it already has', async () => {
+		// The browser pushes the whole open set on every mutation. Rewriting each
+		// image every time would turn a keystroke into megabytes of disk writes.
+		const store = createStore(path);
+		await store.sync('http://localhost:5173', [withImages()]);
+		const first = await stat(join(dir, 'attachments', 'c1-att.webp'));
+
+		await store.sync('http://localhost:5173', [withImages()]);
+		const second = await stat(join(dir, 'attachments', 'c1-att.webp'));
+
+		expect(second.mtimeMs).toBe(first.mtimeMs);
+	});
+
+	it('sweeps files no comment refers to and spares the referenced ones', async () => {
+		const store = createStore(path);
+		await store.sync('http://localhost:5173', [withImages()]);
+		await writeFile(join(dir, 'attachments', 'stale.webp'), 'x');
+
+		expect(await store.sweepAttachments()).toBe(1);
+		expect((await readdir(join(dir, 'attachments'))).sort()).toEqual([
+			'c1-att.webp',
+			'c1-screenshot.png',
+		]);
+	});
+
+	it('sweeps nothing when there is no attachments directory at all', async () => {
+		const store = createStore(path);
+		await expect(store.sweepAttachments()).resolves.toBe(0);
+	});
+
+	it('survives a comment with no images', async () => {
+		const store = createStore(path);
+		await store.sync('http://localhost:5173', [comment({ attachments: [] })]);
+		expect((await store.get('c1')).attachments).toEqual([]);
+	});
+
+	it('keeps the data URI when the image cannot be written', async () => {
+		// A failed write must not lose the image: it still reaches the agent
+		// inline, which is what get_comment falls back to. A plain file where the
+		// attachments directory should go makes the mkdir fail without disturbing
+		// anything else.
+		await writeFile(join(dir, 'attachments'), 'not a directory');
+		const store = createStore(path);
+		await store.sync('http://localhost:5173', [withImages()]);
+
+		const stored = await store.get('c1');
+		expect(stored.attachments[0].data).toBe('data:image/webp;base64,QUFB');
+		expect(stored.attachments[0].path).toBeUndefined();
+		expect(stored.screenshot).toBe('data:image/png;base64,QUFB');
+	});
+});
+
+describe('what the agent is handed', () => {
+	const materialised = () =>
+		comment({
+			screenshot: undefined,
+			screenshotPath: '/home/u/.local-toolbar/attachments/c1-screenshot.png',
+			attachments: [
+				{
+					id: 'c1-att',
+					name: 'ref.webp',
+					mime: 'image/webp',
+					width: 400,
+					height: 300,
+					path: '/home/u/.local-toolbar/attachments/c1-att.webp',
+				},
+			],
+		});
+
+	it('gives get_comment file paths rather than image blocks', async () => {
+		const result = await callTool({ get: async () => materialised() }, 'get_comment', {
+			id: 'c1',
+		});
+		expect(result.content).toHaveLength(1);
+		expect(result.content[0].text).toContain('/attachments/c1-att.webp');
+		expect(result.content[0].text).toContain('/attachments/c1-screenshot.png');
+		expect(result.content[0].text).toContain('400×300');
+	});
+
+	it('falls back to an inline image carrying its real mime type', async () => {
+		// mcp.js used to hardcode image/png, which is a lie for the WebP an
+		// attachment is normalised to.
+		const inline = comment({
+			screenshot: null,
+			attachments: [
+				{
+					id: 'c1-att',
+					name: null,
+					mime: 'image/webp',
+					width: 4,
+					height: 4,
+					data: 'data:image/webp;base64,QUFB',
+				},
+			],
+		});
+		const result = await callTool({ get: async () => inline }, 'get_comment', { id: 'c1' });
+		const image = result.content.find((part: { type: string }) => part.type === 'image');
+		expect(image.mimeType).toBe('image/webp');
+		expect(image.data).toBe('QUFB');
+	});
+
+	it('mentions the count in a listing without spelling out paths', async () => {
+		const result = await callTool({ list: async () => [materialised()] }, 'list_comments', {});
+		expect(result.content[0].text).toContain('attachments — 1');
+		expect(result.content[0].text).not.toContain('c1-att.webp');
+	});
+
+	it('says nothing about attachments when there are none', async () => {
+		const bare = comment({ attachments: [] });
+		const result = await callTool({ list: async () => [bare] }, 'list_comments', {});
+		expect(result.content[0].text).not.toContain('attachments');
 	});
 });

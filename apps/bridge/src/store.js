@@ -1,6 +1,50 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+
+const EXTENSIONS = {
+	'image/webp': 'webp',
+	'image/png': 'png',
+	'image/jpeg': 'jpg',
+	'image/gif': 'gif',
+};
+
+const decodeDataUrl = (value) => {
+	const match = /^data:([^;,]+);base64,(.*)$/s.exec(value ?? '');
+	return match ? { mime: match[1], bytes: Buffer.from(match[2], 'base64') } : null;
+};
+
+/**
+ * Writes an image once, and answers with the path it lives at.
+ *
+ * Idempotent by existence check rather than by bookkeeping: the browser pushes
+ * its whole open set on every mutation, so the same attachment arrives dozens of
+ * times and must cost exactly one write.
+ *
+ * A failure is not fatal. The caller keeps the data URI, the agent still gets
+ * the image inline, and the only thing lost is the cheaper path.
+ */
+const materialise = async (directory, name, value) => {
+	const decoded = decodeDataUrl(value);
+	if (!decoded) return null;
+
+	const path = join(directory, name);
+	try {
+		await stat(path);
+		return path;
+	} catch {
+		// Not written yet.
+	}
+
+	try {
+		await mkdir(directory, { recursive: true });
+		await writeFile(path, decoded.bytes);
+		return path;
+	} catch (error) {
+		process.stderr.write(`[local-toolbar] could not write ${name}: ${error.message}\n`);
+		return null;
+	}
+};
 
 export const defaultStorePath = () =>
 	process.env.LOCAL_TOOLBAR_HOME
@@ -17,6 +61,7 @@ export const defaultStorePath = () =>
  * comments the user deleted while nothing was listening.
  */
 export const createStore = (path = defaultStorePath()) => {
+	const attachmentsDir = join(dirname(path), 'attachments');
 	/** @type {Map<string, Map<string, object>>} */
 	let byOrigin = new Map();
 	/**
@@ -73,6 +118,44 @@ export const createStore = (path = defaultStorePath()) => {
 		return writing;
 	};
 
+	/**
+	 * Trades a comment's image bytes for paths on disk.
+	 *
+	 * The browser is the source of truth and keeps its data URIs — it has to
+	 * render them with no daemon running. This file is only the agent's view, and
+	 * an agent works better with a path it can read on demand than with base64 it
+	 * has to carry in context on every call. It also keeps comments.json from
+	 * growing by megabytes, which matters because it is rewritten on every sync.
+	 *
+	 * Anything that fails to write keeps its data URI, so an image is never lost
+	 * merely because the disk said no.
+	 */
+	const toDisk = async (comment) => {
+		const next = { ...comment };
+
+		const shot = await materialise(
+			attachmentsDir,
+			`${comment.id}-screenshot.png`,
+			comment.screenshot,
+		);
+		if (shot) {
+			next.screenshotPath = shot;
+			delete next.screenshot;
+		}
+
+		next.attachments = await Promise.all(
+			(comment.attachments ?? []).map(async (item) => {
+				const extension = EXTENSIONS[item.mime] ?? 'bin';
+				const written = await materialise(attachmentsDir, `${item.id}.${extension}`, item.data);
+				if (!written) return item;
+				const { data: _dropped, ...rest } = item;
+				return { ...rest, path: written };
+			}),
+		);
+
+		return next;
+	};
+
 	return {
 		load,
 
@@ -87,7 +170,8 @@ export const createStore = (path = defaultStorePath()) => {
 		 */
 		async sync(origin, comments) {
 			await load();
-			byOrigin.set(origin, new Map(comments.map((comment) => [comment.id, comment])));
+			const written = await Promise.all(comments.map(toDisk));
+			byOrigin.set(origin, new Map(written.map((comment) => [comment.id, comment])));
 
 			const incoming = new Set(comments.map((comment) => comment.id));
 			const answered = [...acked].filter((id) => incoming.has(id));
@@ -135,6 +219,49 @@ export const createStore = (path = defaultStorePath()) => {
 		/** Ids the agent has resolved and the browser has not yet applied. */
 		pendingAcks() {
 			return [...acked];
+		},
+
+		/**
+		 * Deletes attachment files no comment refers to any more.
+		 *
+		 * Run once at startup rather than on every sync. Resolving a comment
+		 * releases its images on the browser side, so a sweep on every sync would
+		 * delete the screenshot moments after the agent resolved the comment —
+		 * exactly while it is still verifying the change it just made. Between
+		 * runs the directory grows by tens of megabytes at worst, which on disk is
+		 * nothing.
+		 */
+		async sweepAttachments() {
+			await load();
+
+			const wanted = new Set();
+			for (const set of byOrigin.values()) {
+				for (const comment of set.values()) {
+					if (comment.screenshotPath) wanted.add(basename(comment.screenshotPath));
+					for (const item of comment.attachments ?? []) {
+						if (item.path) wanted.add(basename(item.path));
+					}
+				}
+			}
+
+			let names;
+			try {
+				names = await readdir(attachmentsDir);
+			} catch {
+				return 0;
+			}
+
+			let removed = 0;
+			for (const name of names) {
+				if (wanted.has(name)) continue;
+				try {
+					await unlink(join(attachmentsDir, name));
+					removed += 1;
+				} catch {
+					// Gone already, or not ours to delete. Either way, not an error.
+				}
+			}
+			return removed;
 		},
 
 		async clear() {

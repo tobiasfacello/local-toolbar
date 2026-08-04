@@ -34,6 +34,9 @@ let store;
 if (state === 'free') {
 	store = createStore();
 	await store.load();
+	// Only the port owner writes attachment files, so only it may delete them.
+	const swept = await store.sweepAttachments();
+	if (swept > 0) note(`swept ${swept} unreferenced attachment${swept === 1 ? '' : 's'}`);
 	const server = createHttpServer(store);
 	await new Promise((resolve, reject) => {
 		server.once('error', reject);

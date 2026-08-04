@@ -38,7 +38,9 @@ export const TOOLS = [
 	{
 		name: 'get_comment',
 		description:
-			'Fetch a single comment by id, including its screenshot when one was captured.',
+			'Fetch a single comment by id. Images come back as file paths you can read ' +
+			'directly: the screenshot of the element, plus any reference images the ' +
+			'user attached.',
 		inputSchema: {
 			type: 'object',
 			properties: { id: { type: 'string' } },
@@ -93,19 +95,37 @@ export const callTool = async (store, name, args = {}) => {
 				`  page — ${comment.url}`,
 				`  status — ${comment.status}`,
 			];
-			if (comment.screenshot) {
-				return {
-					content: [
-						{ type: 'text', text: parts.join('\n') },
-						{
-							type: 'image',
-							data: comment.screenshot.replace(/^data:image\/\w+;base64,/, ''),
-							mimeType: 'image/png',
-						},
-					],
-				};
+
+			// Paths rather than pixels: an agent reads the file when it needs it,
+			// instead of carrying base64 in its context on every single call.
+			if (comment.screenshotPath) parts.push(`  screenshot — ${comment.screenshotPath}`);
+			for (const item of comment.attachments ?? []) {
+				if (!item.path) continue;
+				const name = item.name ? `${item.name} ` : '';
+				parts.push(`  attachment — ${name}${item.path} (${item.width}×${item.height})`);
 			}
-			return text(parts.join('\n'));
+
+			// Whatever never reached disk still has to reach the agent somehow.
+			const inline = [
+				...(comment.screenshot ? [{ data: comment.screenshot, mime: 'image/png' }] : []),
+				...(comment.attachments ?? [])
+					.filter((item) => !item.path && item.data)
+					.map((item) => ({ data: item.data, mime: item.mime })),
+			];
+			if (inline.length === 0) return text(parts.join('\n'));
+
+			return {
+				content: [
+					{ type: 'text', text: parts.join('\n') },
+					...inline.map((entry) => ({
+						type: 'image',
+						// Derived, not assumed: this used to hardcode image/png, which
+						// is a lie for the WebP an attachment is normalised to.
+						data: entry.data.replace(/^data:[^;,]+;base64,/, ''),
+						mimeType: entry.mime,
+					})),
+				],
+			};
 		}
 		case 'resolve_comment': {
 			const found = await store.setStatus(args.id, 'resolved');
