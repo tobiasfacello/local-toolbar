@@ -210,6 +210,20 @@ describe('service worker', () => {
 		expect(reply.error).toBe('daemon answered 500');
 	});
 
+	it('asks the daemon which comments the agent resolved', async () => {
+		// The page polls for these so a resolution made through the MCP reaches the
+		// pin without a reload. Loopback again, so it has to come through here.
+		const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ids: ['abc'] }) });
+		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
+		const payload = { origin: 'http://localhost:5173' };
+		const reply = await send(state, { type: 'agent-acks', payload }, 7);
+
+		expect(reply.result).toEqual({ ids: ['abc'] });
+		expect(fetchMock.mock.calls[0]?.[0]).toBe(
+			'http://127.0.0.1:7331/acks?origin=http%3A%2F%2Flocalhost%3A5173',
+		);
+	});
+
 	it('refuses a capture with no rect rather than capturing the whole tab', async () => {
 		const state = loadServiceWorker(executeScript);
 		const reply = await send(state, { type: 'capture', payload: {} }, 7);
@@ -332,6 +346,7 @@ describe('bridge', () => {
 		for (const request of [
 			'local-toolbar:load-axe',
 			'local-toolbar:agent-sync',
+			'local-toolbar:agent-acks',
 			'local-toolbar:capture',
 			'local-toolbar:storage',
 		]) {

@@ -2,6 +2,7 @@ import { requestViaBridge } from '../bridge.js';
 import type { Comment, CommentRect } from './types.js';
 
 const SYNC = 'local-toolbar:agent-sync';
+const ACKS = 'local-toolbar:agent-acks';
 const CAPTURE = 'local-toolbar:capture';
 
 /** Where the agent daemon listens. Loopback only: nothing here should be remote. */
@@ -20,8 +21,23 @@ export const DAEMON_ORIGIN = 'http://127.0.0.1:7331';
 const RETRY_BASE_MS = 2000;
 const RETRY_MAX_MS = 30000;
 
+/**
+ * How often the page asks whether the agent resolved anything.
+ *
+ * The reply to a push used to be the only channel a resolution had, and the page
+ * pushes on mutation and on load only — so a comment closed from the agent side
+ * stayed on the page until the user reloaded. Two seconds is below the threshold
+ * where a pin disappearing reads as a delay rather than as a consequence, and it
+ * costs one loopback request against a daemon that is already local.
+ */
+const ACK_POLL_MS = 2000;
+
 interface SyncReply {
 	resolvedByAgent?: string[];
+}
+
+interface AckReply {
+	ids?: string[];
 }
 
 /**
@@ -137,6 +153,49 @@ export const createAgentTransport = (onAck: AckHandler = () => {}) => {
 		if (ids.length > 0) onAck(ids);
 	};
 
+	/**
+	 * Asks one origin's worth of resolutions, by whichever route is open.
+	 *
+	 * Same two routes as a push, in the same order and for the same reasons: the
+	 * extension relays when it is there, and the npm path reaches loopback from
+	 * the page directly.
+	 */
+	const askAcks = async (origin: string): Promise<string[]> => {
+		try {
+			return (await requestViaBridge<AckReply>(ACKS, { origin }))?.ids ?? [];
+		} catch {
+			// No extension relaying for this page.
+		}
+		try {
+			const response = await fetch(
+				`${DAEMON_ORIGIN}/acks?origin=${encodeURIComponent(origin)}`,
+			);
+			if (!response.ok) return [];
+			return ((await response.json()) as AckReply).ids ?? [];
+		} catch {
+			return [];
+		}
+	};
+
+	/**
+	 * One round of asking, across the origins the daemon is holding for us.
+	 *
+	 * `held` is the guard that keeps this honest. A page with nothing on the
+	 * daemon has nothing to be told, so it asks nothing — otherwise every dev page
+	 * running the overlay would put a request on someone else's app every two
+	 * seconds for the lifetime of the tab.
+	 */
+	const pollAcks = async (): Promise<void> => {
+		if (held.size === 0) return;
+		// A backgrounded tab has no pin anyone is looking at. Chrome throttles the
+		// timer there anyway; skipping makes that explicit rather than incidental.
+		if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+		for (const origin of held) {
+			const ids = await askAcks(origin);
+			if (ids.length > 0) onAck(ids);
+		}
+	};
+
 	const deliver = async (origin: string, comments: Comment[]): Promise<boolean> => {
 		// Trimmed per origin, because the ceiling applies to this PUT's body and
 		// each origin gets its own.
@@ -221,6 +280,8 @@ export const createAgentTransport = (onAck: AckHandler = () => {}) => {
 		schedule();
 	};
 
+	const poller = setInterval(() => void pollAcks(), ACK_POLL_MS);
+
 	return {
 		sync: (comments: Comment[]): void => {
 			pending = comments;
@@ -229,15 +290,17 @@ export const createAgentTransport = (onAck: AckHandler = () => {}) => {
 		/** Whether the last push landed. Surfaced so the UI can say "no agent listening". */
 		reachable: (): boolean => reachable,
 		/**
-		 * Drops any armed retry.
+		 * Drops any armed retry, and stops asking for resolutions.
 		 *
 		 * The overlay can be unmounted while one is waiting, and a timer that
-		 * outlives it would go on pushing a set nobody owns any more.
+		 * outlives it would go on pushing — or polling for — a set nobody owns any
+		 * more.
 		 */
 		stop: (): void => {
 			if (timer !== null) clearTimeout(timer);
 			timer = null;
 			pending = null;
+			clearInterval(poller);
 		},
 	};
 };

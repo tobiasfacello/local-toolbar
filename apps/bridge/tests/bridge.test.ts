@@ -178,6 +178,82 @@ describe('agent-side resolutions', () => {
 		await second.load();
 		expect(second.pendingAcks()).toEqual(['a']);
 	});
+
+	it('holds an ack while a different origin syncs', async () => {
+		// A single tab holds comments for every localhost port the user has open,
+		// but a sync carries one origin. Clearing the whole ack set on each of them
+		// meant whichever tab synced first threw away the answer the other was
+		// waiting for — and the resolution never reached the page.
+		const store = createStore(path);
+		const onPort = (id: string, port: number) =>
+			comment({ id, url: `http://localhost:${port}/` });
+		await store.sync('http://localhost:8000', [onPort('a', 8000)]);
+		await store.sync('http://localhost:5173', [onPort('b', 5173)]);
+		await store.setStatus('a', 'resolved');
+
+		// The tab the user happened to have in front syncs first.
+		await store.sync('http://localhost:5173', [onPort('b', 5173)]);
+
+		const reply = await store.sync('http://localhost:8000', [onPort('a', 8000)]);
+		expect(reply.resolvedByAgent).toEqual(['a']);
+	});
+
+	it('keeps a resolved comment the browser has stopped sending', async () => {
+		// The browser drops a comment from its push the moment it applies the
+		// resolution, and a sync replaces an origin wholesale. Together those two
+		// deleted the record right after the agent finished — so asking how it went
+		// answered that the comment never existed.
+		const store = createStore(path);
+		await store.sync('http://localhost:5173', [comment({ id: 'a' })]);
+		await store.setStatus('a', 'resolved');
+		await store.sync('http://localhost:5173', [comment({ id: 'a' })]);
+		await store.sync('http://localhost:5173', []);
+
+		expect(await store.get('a')).toMatchObject({ id: 'a', status: 'resolved' });
+	});
+
+	it('hands back a comment the agent resolved when asked for resolved ones', async () => {
+		// The ack filter exists so `open` never re-offers finished work. Applying it
+		// to an explicit `resolved` query hid exactly the comments being asked about.
+		const store = createStore(path);
+		await store.sync('http://localhost:5173', [comment({ id: 'a' })]);
+		await store.setStatus('a', 'resolved');
+
+		expect((await store.list({ status: 'resolved' })).map((item: { id: string }) => item.id)) //
+			.toEqual(['a']);
+	});
+});
+
+describe('finding a comment again', () => {
+	it('matches a page whose url carries a hash', async () => {
+		// The overlay treats a hash change as the same page — a hash router moves
+		// through dozens of urls on one page. Comparing the raw string here meant a
+		// comment left under `#/r/abc` was invisible to anyone asking for the page.
+		const store = createStore(path);
+		await store.sync('http://localhost:8000', [
+			comment({ id: 'a', url: 'http://localhost:8000/#/r/KsXFkWm59ERr' }),
+		]);
+
+		expect((await store.list({ url: 'http://localhost:8000/' })).map((c: { id: string }) => c.id))
+			.toEqual(['a']);
+	});
+
+	it('still separates two genuinely different pages', async () => {
+		const store = createStore(path);
+		await store.sync('http://localhost:8000', [
+			comment({ id: 'a', url: 'http://localhost:8000/about' }),
+			comment({ id: 'b', url: 'http://localhost:8000/pricing' }),
+		]);
+
+		expect((await store.list({ url: 'http://localhost:8000/about' })).map((c: { id: string }) => c.id))
+			.toEqual(['a']);
+	});
+
+	it('names the status it found nothing for', async () => {
+		// An agent reading "No open comments." after asking for resolved ones
+		// concludes the comment is gone, and says so to the user.
+		expect(renderList([], 'resolved')).toBe('No resolved comments.');
+	});
 });
 
 describe('http', () => {
@@ -239,6 +315,49 @@ describe('http', () => {
 	it('reports a free port as free', async () => {
 		// 1 is privileged and never bound by a dev tool.
 		expect(await probe(1)).toBe('free');
+	});
+});
+
+describe('acks the page can ask for', () => {
+	/** Runs the http server on a free port for the length of one test. */
+	const serving = async (store: unknown, body: (port: number) => Promise<void>) => {
+		const server = createHttpServer(store);
+		await new Promise<void>((resolve) => server.listen(0, HOST, resolve));
+		try {
+			await body((server.address() as { port: number }).port);
+		} finally {
+			await new Promise((resolve) => server.close(resolve));
+		}
+	};
+
+	it('serves what the agent resolved and the browser has not applied', async () => {
+		// Without this the only channel is the reply to a push, and the browser only
+		// pushes on mutation or on load — so a resolution waited for a reload.
+		const store = createStore(path);
+		await store.sync('http://localhost:5173', [comment({ id: 'a' })]);
+		await store.setStatus('a', 'resolved');
+
+		await serving(store, async (port) => {
+			const response = await fetch(
+				`http://${HOST}:${port}/acks?origin=${encodeURIComponent('http://localhost:5173')}`,
+			);
+			expect(await response.json()).toEqual({ ids: ['a'] });
+		});
+	});
+
+	it('never hands one origin another origin’s resolutions', async () => {
+		const store = createStore(path);
+		await store.sync('http://localhost:8000', [
+			comment({ id: 'a', url: 'http://localhost:8000/' }),
+		]);
+		await store.setStatus('a', 'resolved');
+
+		await serving(store, async (port) => {
+			const response = await fetch(
+				`http://${HOST}:${port}/acks?origin=${encodeURIComponent('http://localhost:5173')}`,
+			);
+			expect(await response.json()).toEqual({ ids: [] });
+		});
 	});
 });
 

@@ -25,6 +25,7 @@
 const CHANNELS = [
 	{ request: 'local-toolbar:load-axe', type: 'inject-axe' },
 	{ request: 'local-toolbar:agent-sync', type: 'agent-sync' },
+	{ request: 'local-toolbar:agent-acks', type: 'agent-acks' },
 	{ request: 'local-toolbar:capture', type: 'capture' },
 	{ request: 'local-toolbar:storage', type: 'storage' },
 ];

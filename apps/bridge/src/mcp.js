@@ -69,8 +69,11 @@ const text = (value) => ({ content: [{ type: 'text', text: value }] });
  * that has to guess which id belongs to which request will resolve the wrong
  * comment.
  */
-export const renderList = (comments) => {
-	if (comments.length === 0) return 'No open comments.';
+export const renderList = (comments, status = 'open') => {
+	// Named after what was actually asked for. "No open comments." in answer to a
+	// query for the resolved ones reads as "that comment is gone", and an agent
+	// repeats it to the user as fact.
+	if (comments.length === 0) return status === 'any' ? 'No comments.' : `No ${status} comments.`;
 	return comments
 		.map((comment) => `${comment.id}\n${formatComment(comment)}\n  page — ${comment.url}`)
 		.join('\n\n');
@@ -79,12 +82,9 @@ export const renderList = (comments) => {
 export const callTool = async (store, name, args = {}) => {
 	switch (name) {
 		case 'list_comments': {
-			const comments = await store.list({
-				origin: args.origin,
-				url: args.url,
-				status: args.status ?? 'open',
-			});
-			return text(renderList(comments));
+			const status = args.status ?? 'open';
+			const comments = await store.list({ origin: args.origin, url: args.url, status });
+			return text(renderList(comments, status));
 		}
 		case 'get_comment': {
 			const comment = await store.get(args.id);

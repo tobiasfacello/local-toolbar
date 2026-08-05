@@ -88,6 +88,23 @@ export const createHttpServer = (store) =>
 			return;
 		}
 
+		/**
+		 * What the agent resolved that this origin has not applied yet.
+		 *
+		 * The reply to a push used to be the only way a resolution reached the
+		 * page, and the page only pushes on mutation or on load — so closing a
+		 * comment from the agent side sat there until the user reloaded. This lets
+		 * the overlay ask on its own.
+		 *
+		 * Scoped to one origin: a tab on one port has no business being handed
+		 * another port's resolutions, and applying them there would do nothing but
+		 * confuse the sync that follows.
+		 */
+		if (url.pathname === '/acks' && request.method === 'GET') {
+			send(response, 200, { ids: store.pendingAcks(url.searchParams.get('origin') ?? undefined) });
+			return;
+		}
+
 		if (url.pathname === '/comments' && request.method === 'GET') {
 			store
 				.list({

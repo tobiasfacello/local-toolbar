@@ -43,6 +43,18 @@ id queda en un set aparte que el sync **no** borra, y vuelve en la respuesta del
 `PUT` para que el navegador lo aplique. Sin eso, el siguiente push lo levantaría
 de nuevo como abierto y el agente repetiría el trabajo.
 
+Ese set está **guardado por origen**, no en una sola bolsa. Una pestaña carga los
+comentarios de todos los puertos que el usuario tenga abiertos, pero cada sync
+lleva un origen: como set único, el primer origen en sincronizar borraba los acks
+que todos los demás estaban esperando, y esas resoluciones nunca llegaban a la
+página.
+
+Un comentario resuelto además **sobrevive** al sync que deja de nombrarlo. El
+navegador lo saca de su push apenas aplica la resolución, y como el sync
+reemplaza el origen entero, el registro desaparecía justo después de que el
+agente terminara — así que preguntar cómo había salido respondía que el
+comentario nunca existió. Ahora se conserva siete días, igual que en el overlay.
+
 ## Dos instancias
 
 Dos sesiones de Claude Code pueden arrancar el puente; sólo una puede escuchar
@@ -69,3 +81,20 @@ viejo o el nuevo, nunca uno truncado.
 | `/comments` | PUT | sync desde el navegador; devuelve `resolvedByAgent` |
 | `/comments` | GET | listar (`?origin=`, `?url=`, `?status=open\|resolved\|any`) |
 | `/comments/:id/resolve` | POST | resolver |
+| `/acks` | GET | qué resolvió el agente y este origen todavía no aplicó (`?origin=`) |
+
+`?url=` compara ignorando el hash, igual que el overlay: un hash router recorre
+decenas de URLs sin salir de la página, y comparar la cadena cruda archivaba cada
+pin bajo una URL que después nadie pedía.
+
+## Resolver sin recargar
+
+La respuesta al `PUT` era el único canal que tenía una resolución para llegar a
+la página, y la página sólo pushea cuando algo muta o cuando carga. Resultado:
+cerrar un comentario desde el agente no se veía hasta recargar.
+
+Por eso existe `GET /acks`. El overlay pregunta cada dos segundos —sólo por los
+orígenes que este proceso le está guardando, y sólo con la pestaña visible— y
+aplica lo que venga. En el camino de la extensión la pregunta pasa por el service
+worker, que es quien puede hablar con loopback; en el camino npm sale de la
+página directamente.

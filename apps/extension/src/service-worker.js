@@ -99,6 +99,20 @@ const agentSync = async (payload) => {
 	return response.json();
 };
 
+/**
+ * What the agent resolved that this origin has not applied yet.
+ *
+ * The page asks on a timer, because the reply to its own push is otherwise the
+ * only channel a resolution has — and the page pushes on mutation and on load
+ * only, so closing a comment from the agent side waited for a reload.
+ */
+const agentAcks = async (payload) => {
+	const origin = payload?.origin ?? '';
+	const response = await fetch(`${DAEMON_ORIGIN}/acks?origin=${encodeURIComponent(origin)}`);
+	if (!response.ok) throw new Error(`daemon answered ${response.status}`);
+	return response.json();
+};
+
 const storage = async (payload) => {
 	const { action, key, value } = payload ?? {};
 	if (action === 'get') return (await chrome.storage.local.get(key))?.[key] ?? null;
@@ -113,6 +127,7 @@ const HANDLERS = {
 	'inject-axe': (tab) => injectAxe(tab.id),
 	capture: (tab, payload) => capture(tab, payload),
 	'agent-sync': (_tab, payload) => agentSync(payload),
+	'agent-acks': (_tab, payload) => agentAcks(payload),
 	storage: (_tab, payload) => storage(payload),
 };
 

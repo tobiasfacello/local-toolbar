@@ -33,14 +33,24 @@ let pushes: Push[] = [];
 let listening = false;
 /** What the daemon answers with, so the ack path can be exercised. */
 let reply: unknown = {};
+/** Every GET /acks the transport made, in order. */
+let asked: string[] = [];
+/** What GET /acks answers with. */
+let acks: string[] = [];
 
 beforeEach(() => {
 	vi.useFakeTimers();
 	pushes = [];
+	asked = [];
+	acks = [];
 	listening = false;
 	reply = {};
-	vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
+	vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
 		if (!listening) return Promise.reject(new TypeError('Failed to fetch'));
+		if (init?.method !== 'PUT') {
+			asked.push(String(url));
+			return Promise.resolve({ ok: true, json: async () => ({ ids: acks }) } as Response);
+		}
 		pushes.push(JSON.parse(String(init.body)) as Push);
 		return Promise.resolve({ ok: true, json: async () => reply } as Response);
 	});
@@ -208,6 +218,73 @@ describe('what the daemon answers', () => {
 		listening = true;
 		await vi.advanceTimersByTimeAsync(2000);
 		expect(transport.reachable()).toBe(true);
+	});
+});
+
+describe('learning about a resolution without a reload', () => {
+	/** Puts an origin on the daemon, which is what gives the page something to ask about. */
+	const handOver = async (transport: { sync: (comments: Comment[]) => void }) => {
+		listening = true;
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+		asked = [];
+	};
+
+	it('applies a resolution while the page just sits there', async () => {
+		// The reported failure: resolving through the MCP left the pin on the page
+		// until the user reloaded, because the reply to a push was the only channel
+		// and the page pushes on mutation and on load only.
+		const acked: string[][] = [];
+		const transport = createAgentTransport((ids) => acked.push(ids));
+		await handOver(transport);
+
+		acks = ['a'];
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(acked).toEqual([['a']]);
+	});
+
+	it('asks each origin only about its own comments', async () => {
+		const transport = createAgentTransport();
+		await handOver(transport);
+
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(asked).toEqual(['http://127.0.0.1:7331/acks?origin=http%3A%2F%2Flocalhost%3A8000']);
+	});
+
+	it('says nothing when the daemon holds nothing for this page', async () => {
+		// Every dev page running the overlay with no comments would otherwise put a
+		// request on someone else's app every two seconds for the life of the tab.
+		listening = true;
+		createAgentTransport();
+
+		await vi.advanceTimersByTimeAsync(6000);
+
+		expect(asked).toEqual([]);
+	});
+
+	it('stays quiet while the tab is in the background', async () => {
+		const transport = createAgentTransport();
+		await handOver(transport);
+
+		const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+		await vi.advanceTimersByTimeAsync(6000);
+		visibility.mockRestore();
+
+		expect(asked).toEqual([]);
+	});
+
+	it('stops asking once the overlay unmounts', async () => {
+		// The timer would otherwise outlive the overlay and go on polling for a page
+		// nobody owns any more.
+		const transport = createAgentTransport();
+		await handOver(transport);
+
+		transport.stop();
+		await vi.advanceTimersByTimeAsync(6000);
+
+		expect(asked).toEqual([]);
 	});
 });
 
