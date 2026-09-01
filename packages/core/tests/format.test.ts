@@ -228,3 +228,76 @@ describe('a comment carrying attachments', () => {
 		expect(formatComment({ ...withImages, attachments: [] })).not.toContain('attachments');
 	});
 });
+
+import { formatMeasurement } from '../src/engine/format.js';
+
+describe('formatMeasurement', () => {
+	const location = {
+		preview: '<button class="cta">',
+		componentName: 'Hero',
+		source: { fileName: 'src/Hero.tsx', lineNumber: 42, columnNumber: 6 },
+		listItemKey: null,
+	};
+
+	const box = {
+		margin: { left: 0, top: 0, width: 148, height: 72 },
+		border: { left: 0, top: 16, width: 148, height: 40 },
+		padding: { left: 0, top: 16, width: 148, height: 40 },
+		content: { left: 24, top: 28, width: 100, height: 16 },
+		edges: {
+			margin: { top: 16, right: 0, bottom: 16, left: 0 },
+			border: { top: 0, right: 0, bottom: 0, left: 0 },
+			padding: { top: 12, right: 24, bottom: 12, left: 24 },
+		},
+	};
+
+	it('leads with the same location line as every other output', () => {
+		const text = formatMeasurement({ location, box, typography: null, color: null, relation: null });
+
+		expect(text.split('\n')[0]).toBe('[<button class="cta"> in Hero (at src/Hero.tsx:42:6)]');
+	});
+
+	it('reports the size and the edges that have a value', () => {
+		const text = formatMeasurement({ location, box, typography: null, color: null, relation: null });
+
+		expect(text).toContain('box — 148×40, padding 12px 24px, margin-top 16px, margin-bottom 16px');
+	});
+
+	it('names the token behind a typographic value', () => {
+		const typography = {
+			fontFamily: { value: 'Inter', via: null, matches: null },
+			fontSize: { value: '16px', via: '--text-base', matches: null },
+			fontWeight: { value: '600', via: null, matches: null },
+			lineHeight: { value: '24px', via: null, matches: null },
+			letterSpacing: { value: 'normal', via: null, matches: null },
+			sample: 'Empezar',
+		};
+
+		const text = formatMeasurement({ location, box, typography, color: null, relation: null });
+
+		expect(text).toContain('type — Inter 16px/24px 600 (var(--text-base))');
+	});
+
+	it('flags a hardcoded value that a token already covers', () => {
+		const typography = {
+			fontFamily: { value: 'Inter', via: null, matches: null },
+			fontSize: { value: '18px', via: null, matches: '--text-lg' },
+			fontWeight: { value: '400', via: null, matches: null },
+			lineHeight: { value: 'normal', via: null, matches: null },
+			letterSpacing: { value: 'normal', via: null, matches: null },
+			sample: 'Hola',
+		};
+
+		const text = formatMeasurement({ location, box, typography, color: null, relation: null });
+
+		expect(text).toContain('18px está hardcodeado; existe var(--text-lg)');
+	});
+
+	it('reports colour with its contrast ratio', () => {
+		const color = { foreground: '#000000', background: '#ffffff', contrast: 21 };
+
+		const text = formatMeasurement({ location, box, typography: null, color, relation: null });
+
+		expect(text).toContain('color — #000000 sobre #ffffff (21:1)');
+	});
+});

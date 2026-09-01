@@ -1,5 +1,8 @@
 import type { Comment } from '../comments/types.js';
 import type { Finding } from '../diagnostics/types.js';
+import type { ColorReading } from '../measure/color.js';
+import type { BoxModel, EdgeSizes, Gap } from '../measure/types.js';
+import type { Typography } from '../measure/typography.js';
 import { normalizeFilePath } from './paths.js';
 import type { ResolvedContext, SourceLocation } from './types.js';
 
@@ -104,3 +107,85 @@ export const formatComment = (comment: Comment): string => {
 
 export const formatComments = (comments: Comment[]): string =>
 	comments.map(formatComment).join('\n');
+
+export interface Measurement {
+	location: LocationParts;
+	box: BoxModel;
+	typography: Typography | null;
+	color: ColorReading | null;
+	/** The gap to a second element, when one was picked to compare against. */
+	relation: { gap: Gap; to: string } | null;
+}
+
+const round = (value: number): number => Math.round(value * 10) / 10;
+
+/**
+ * Names an edge set the way CSS shorthand does when it can, side by side when
+ * it cannot.
+ *
+ * `padding 12px 24px` is what someone would type; four numbers that happen to
+ * pair up would make a reader check whether they do. A zero side is excluded
+ * from that pairing on purpose — `margin-top 16px, margin-bottom 16px` says
+ * there is no margin on the other axis, where `margin 16px 0px` would leave
+ * the reader to notice the 0 means that.
+ */
+const describeEdges = (edges: EdgeSizes, property: string): string[] => {
+	const { top, right, bottom, left } = edges;
+	if (top === 0 && right === 0 && bottom === 0 && left === 0) return [];
+	if (top !== 0 && right !== 0 && top === bottom && left === right) {
+		return [top === left ? `${property} ${round(top)}px` : `${property} ${round(top)}px ${round(left)}px`];
+	}
+	return (['top', 'right', 'bottom', 'left'] as const)
+		.filter((side) => edges[side] !== 0)
+		.map((side) => `${property}-${side} ${round(edges[side])}px`);
+};
+
+/** The five measured properties, in the order the type line reads them. */
+const TYPOGRAPHY_FIELDS = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing'] as const;
+
+const describeTypography = (type: Typography): string[] => {
+	const family = type.fontFamily.value.split(',')[0].trim().replace(/^['"]|['"]$/g, '');
+	const tokens = [type.fontSize.via, type.fontWeight.via, type.lineHeight.via]
+		.filter((name): name is string => name !== null)
+		.map((name) => `var(${name})`);
+	const suffix = tokens.length > 0 ? ` (${tokens.join(', ')})` : '';
+	const lines = [
+		`  type — ${family} ${type.fontSize.value}/${type.lineHeight.value} ${type.fontWeight.value}${suffix}`,
+	];
+
+	// One line per hardcoded property, not one line for the element: an agent
+	// reading a single measurement should not have to cross-reference the
+	// scale to know which of the five properties is the one somebody typed by
+	// hand.
+	for (const field of TYPOGRAPHY_FIELDS) {
+		const entry = type[field];
+		if (entry.matches) lines.push(`  token — ${entry.value} está hardcodeado; existe var(${entry.matches})`);
+	}
+	return lines;
+};
+
+export const formatMeasurement = (measurement: Measurement): string => {
+	const lines = [formatContext(measurement.location)];
+
+	const size = `${round(measurement.box.border.width)}×${round(measurement.box.border.height)}`;
+	const box = [
+		size,
+		...describeEdges(measurement.box.edges.padding, 'padding'),
+		...describeEdges(measurement.box.edges.margin, 'margin'),
+	];
+	lines.push(`  box — ${box.join(', ')}`);
+
+	if (measurement.typography) lines.push(...describeTypography(measurement.typography));
+
+	if (measurement.color) {
+		const { foreground, background, contrast } = measurement.color;
+		lines.push(`  color — ${foreground} sobre ${background} (${round(contrast)}:1)`);
+	}
+
+	if (measurement.relation) {
+		const { gap, to } = measurement.relation;
+		lines.push(`  gap — ${round(gap.value)}px ${gap.axis === 'vertical' ? 'a' : 'de'} ${to}`);
+	}
+
+	return lines.join('\n');
+};

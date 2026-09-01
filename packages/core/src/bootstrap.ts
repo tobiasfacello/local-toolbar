@@ -14,8 +14,10 @@ import { captureElement, createAgentTransport } from './comments/transport.js';
 import { watchAnchors } from './comments/watch.js';
 import { createA11yTool } from './diagnostics/a11y.js';
 import { loadAxe } from './diagnostics/axe-loader.js';
+import { createLayoutTool } from './diagnostics/layout.js';
 import { resolveFindings } from './diagnostics/resolve.js';
 import { createFindingsStore } from './diagnostics/store.js';
+import { createTypographyTool } from './diagnostics/typography-audit.js';
 import { createContextResolver, resolveContext } from './engine/context.js';
 import {
 	fiberForElement,
@@ -223,6 +225,8 @@ const mountUi = (options: MountOptions): (() => void) => {
 	});
 
 	const a11y = createA11yTool({ loadAxe, excludeHost: host });
+	const layout = createLayoutTool({ excludeHost: host });
+	const typography = createTypographyTool({ excludeHost: host });
 
 	/**
 	 * Runs the audit and resolves every finding to a component and a file.
@@ -239,6 +243,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 			console.info(`[local-toolbar] accessibility audit unavailable — ${reason}`);
 			return;
 		}
+		// Neither scans anything beyond the DOM already in front of them, so
+		// unlike axe they have nothing to fail to load.
+		await layout.start((batch) => findings.merge(batch));
+		await typography.start((batch) => findings.merge(batch));
 		// resolveContext, not the hover resolver: a batch has no stale entries to
 		// discard, and the hover resolver's generation counter would cancel every
 		// resolution but the last.
