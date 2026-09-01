@@ -41,6 +41,8 @@ command palette — lo mismo que <kbd>⌘K</kbd>.
 | `Shift` + click | Agregar o quitar de la multi-selección |
 | Click | Abrir en el editor |
 | `F` | Alternar freeze |
+| `M` | Alternar el modo medición |
+| `Alt` (sostenido) | Mostrar la distancia entre la selección y el hover |
 | `A` | Correr el audit de accesibilidad |
 | `⌘⇧C` | Copiar los hallazgos del audit |
 | `C` | Modo comentario |
