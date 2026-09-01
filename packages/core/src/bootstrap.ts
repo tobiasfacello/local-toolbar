@@ -697,6 +697,13 @@ const mountUi = (options: MountOptions): (() => void) => {
 			case 't':
 			case 'T': {
 				event.preventDefault();
+				// Toggles exactly like `O` does for open-graph: a second press is the
+				// obvious way to close it, and a shortcut that only opens is a papercut
+				// hit on every single use.
+				if (panel() === 'inspect') {
+					setPanel('none');
+					return;
+				}
 				// Nothing to inspect without a target — silently does nothing rather
 				// than opening a panel with no numbers in it.
 				const hovered = store.hovered();
