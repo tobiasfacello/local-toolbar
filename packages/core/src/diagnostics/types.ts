@@ -1,6 +1,6 @@
 import type { ResolvedContext } from '../engine/types.js';
 
-export type FindingKind = 'a11y' | 'layout-shift' | 'interaction' | 'open-graph';
+export type FindingKind = 'a11y' | 'layout-shift' | 'interaction' | 'open-graph' | 'layout' | 'typography';
 
 /** The impact scale axe uses. Only accessibility findings carry one. */
 export type Severity = 'critical' | 'serious' | 'moderate' | 'minor';
