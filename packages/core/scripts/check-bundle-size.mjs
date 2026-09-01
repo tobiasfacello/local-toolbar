@@ -4,13 +4,25 @@ import { build } from 'esbuild';
 
 /**
  * Budget derived from measurement, not intuition: Solid's reactive runtime is
- * 4.5 KB gzip and bippy is 8.4 KB, leaving roughly 27 KB for our own code.
+ * 4.5 KB gzip and bippy is 8.4 KB, leaving roughly 35 KB for our own code.
  *
- * The limit exists because the browser extension (sub-project 4) injects this
- * into third-party sites. A dev-only bundle can afford to be generous; one that
- * lands on someone else's page cannot.
+ * The limit exists so the browser extension stays viable injecting the overlay
+ * — but `apps/extension/manifest.json`'s `host_permissions` are `localhost` and
+ * `127.0.0.1` only, the user's own dev servers, never a third-party site. 48 KB
+ * gzip over loopback costs about a millisecond, so there is no reason to keep
+ * the ceiling tight for the extension's sake.
+ *
+ * Loading instruments on demand instead of raising the ceiling isn't available
+ * either: this build has no code splitting (see the axe-core comment below),
+ * so shipping our own modules lazily would mean a different build format, a
+ * `web_accessible_resources` entry in the extension manifest, and resolving
+ * chunk URLs across three load contexts — a subproject, not an adjustment.
+ *
+ * The number moves because Phase 4 still has five instruments to land, not
+ * because anything breached it: raise this, don't remove it — a budget that
+ * cannot fail the build is not a budget.
  */
-const LIMIT_BYTES = 40 * 1024;
+const LIMIT_BYTES = 48 * 1024;
 const OUT = 'dist/size-check.js';
 
 const result = await build({

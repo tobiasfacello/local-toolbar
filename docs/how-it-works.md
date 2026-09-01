@@ -482,13 +482,26 @@ el core lo dice en consola.
 Medido con esbuild sobre el bundle real (`pnpm --filter local-toolbar size`):
 
 ```
-bundle: 101.2 KB raw, 33.3 KB gzip (budget 40.0 KB)
+bundle: 119.8 KB raw, 39.6 KB gzip (budget 48.0 KB)
 ```
 
-**33.3 KB gzip**, contra un presupuesto de 40 KB derivado de medir Solid (4.5 KB)
-y bippy (8.4 KB) por separado. El script falla el build si se pasa. Es un bundle
-exclusivo de desarrollo, pero el límite existe para que la extensión de browser
-—que lo inyecta en sitios ajenos— siga siendo viable.
+**39.6 KB gzip**, contra un presupuesto derivado de medir Solid (4.5 KB) y bippy
+(8.4 KB) por separado. El script falla el build si se pasa.
+
+El presupuesto subió a **48 KB** para dejarle lugar a los cinco instrumentos que
+todavía le faltan a la Fase 4. Sigue siendo un número que puede fallar el build,
+no una formalidad: se movió porque el bundle es exclusivo de desarrollo por la
+premisa central del proyecto —no hay "activar en producción"— y porque el único
+lugar donde ese peso importa es la extensión de browser, cuyos
+`host_permissions` en `apps/extension/manifest.json` son `localhost` y
+`127.0.0.1` únicamente. No inyecta nada en sitios de terceros; son los propios
+dev servers del usuario, y 48 KB gzip por loopback son del orden del
+milisegundo. Cargar los instrumentos bajo demanda en lugar de subir el techo no
+es una opción disponible hoy: el build es un IIFE sin code splitting (así lo
+documenta el propio comentario sobre `axe-core` en `scripts/build.mjs`), y
+hacerlo para los módulos propios implicaría cambiar el formato de build, sumar
+`web_accessible_resources` al manifest de la extensión y resolver URLs de chunk
+en tres contextos de carga distintos. Eso es un subproyecto, no un ajuste.
 
 ---
 
