@@ -1,0 +1,55 @@
+import { describe, expect, it } from 'vitest';
+import { createRoot, createSignal } from 'solid-js';
+import { createInspectPanel } from '../src/ui/inspect-panel.js';
+
+const mount = () => {
+	const host = document.createElement('div');
+	document.body.append(host);
+	return host.attachShadow({ mode: 'open' });
+};
+
+describe('createInspectPanel', () => {
+	it('shows the size and the token behind each typographic value', () => {
+		const root = mount();
+		const [reading] = createSignal({
+			box: {
+				margin: { left: 0, top: 0, width: 148, height: 40 },
+				border: { left: 0, top: 0, width: 148, height: 40 },
+				padding: { left: 0, top: 0, width: 148, height: 40 },
+				content: { left: 0, top: 0, width: 148, height: 40 },
+				edges: {
+					margin: { top: 0, right: 0, bottom: 0, left: 0 },
+					border: { top: 0, right: 0, bottom: 0, left: 0 },
+					padding: { top: 12, right: 24, bottom: 12, left: 24 },
+				},
+			},
+			typography: {
+				fontFamily: { value: 'Inter', via: null, matches: null },
+				fontSize: { value: '16px', via: '--text-base', matches: null },
+				fontWeight: { value: '600', via: null, matches: null },
+				lineHeight: { value: '24px', via: null, matches: null },
+				letterSpacing: { value: 'normal', via: null, matches: null },
+				sample: 'Empezar',
+			},
+			color: { foreground: '#000000', background: '#ffffff', contrast: 21 },
+		});
+
+		createRoot(() => {
+			createInspectPanel({ panel: () => 'inspect', close: () => {}, reading }, root);
+		});
+
+		const text = root.textContent ?? '';
+		expect(text).toContain('148 × 40');
+		expect(text).toContain('--text-base');
+		expect(text).toContain('21');
+	});
+
+	it('stays hidden when another panel is open', () => {
+		const root = mount();
+		createRoot(() => {
+			createInspectPanel({ panel: () => 'palette', close: () => {}, reading: () => null }, root);
+		});
+
+		expect(root.querySelector<HTMLElement>('.lt-sheet')?.hidden).toBe(true);
+	});
+});

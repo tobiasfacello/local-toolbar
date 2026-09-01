@@ -36,11 +36,16 @@ import {
 	type OpenGraphCard,
 } from './diagnostics/open-graph.js';
 import { guard } from './guard.js';
+import { readBoxModel } from './measure/box-model.js';
+import { sampleColor } from './measure/color.js';
+import { readTokens } from './measure/tokens.js';
+import { readTypography } from './measure/typography.js';
 import { createSettings } from './settings.js';
 import { createStore } from './store.js';
 import { activeMode, type ActiveMode } from './ui/active-mode.js';
 import { createCommands } from './ui/commands.js';
 import { createCommentsView } from './ui/comments-view.js';
+import { createInspectPanel, type InspectReading } from './ui/inspect-panel.js';
 import { createOverlayView } from './ui/overlay-view.js';
 import { createPaletteView } from './ui/palette-view.js';
 import { createPanelsView, type Panel } from './ui/panels-view.js';
@@ -74,6 +79,19 @@ const isTyping = (target: EventTarget | null): boolean => {
 		element.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]'),
 	);
 };
+
+/**
+ * One read of each instrument for a single element.
+ *
+ * The token index is rebuilt on every call rather than cached alongside the
+ * store: a dev server rewrites stylesheets constantly, and a stale index
+ * would credit or blame the wrong token by the time `T` is pressed again.
+ */
+const inspectElement = (target: Element): InspectReading => ({
+	box: readBoxModel(target),
+	typography: readTypography(target, readTokens(document)),
+	color: sampleColor(target),
+});
 
 export interface MountOptions {
 	/** Key that toggles the overlay, combined with Alt. Defaults to "a". */
@@ -190,6 +208,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 	const settings = createSettings();
 	const [panel, setPanel] = createSignal<Panel>('none');
 	const [card, setCard] = createSignal<OpenGraphCard | null>(null);
+	const [inspectReading, setInspectReading] = createSignal<InspectReading | null>(null);
 	const [toast, setToast] = createSignal<string | null>(null);
 	let toastTimer = 0;
 	const resolverDeps = {
@@ -675,6 +694,17 @@ const mountUi = (options: MountOptions): (() => void) => {
 				actions.toggleMeasure();
 				return;
 			}
+			case 't':
+			case 'T': {
+				event.preventDefault();
+				// Nothing to inspect without a target — silently does nothing rather
+				// than opening a panel with no numbers in it.
+				const hovered = store.hovered();
+				if (!hovered) return;
+				setInspectReading(inspectElement(hovered));
+				setPanel('inspect');
+				return;
+			}
 			default:
 				break;
 		}
@@ -766,6 +796,14 @@ const mountUi = (options: MountOptions): (() => void) => {
 				card,
 				findings: () => findings.findings().filter((item) => item.kind === 'open-graph'),
 				toast,
+			},
+			shadow,
+		);
+		createInspectPanel(
+			{
+				panel,
+				close: () => setPanel('none'),
+				reading: inspectReading,
 			},
 			shadow,
 		);

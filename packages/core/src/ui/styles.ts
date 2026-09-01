@@ -634,6 +634,88 @@ export const overlayCss = `
   line-height: var(--lt-line-height-label);
 }
 
+/* -------------------------------------------------------------- inspect */
+
+.lt-inspect-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lt-space-8);
+}
+
+.lt-inspect-heading {
+  margin: 0;
+  color: var(--lt-secondary);
+  font-size: var(--lt-font-size-caption);
+  line-height: var(--lt-line-height-caption);
+  text-transform: uppercase;
+}
+
+.lt-inspect-size {
+  margin: 0;
+  color: var(--lt-selection);
+  font-size: var(--lt-font-size-body-sm);
+  line-height: var(--lt-line-height-body-sm);
+}
+
+.lt-inspect-sample {
+  margin: 0;
+  color: var(--lt-secondary);
+  font-size: var(--lt-font-size-label);
+  line-height: var(--lt-line-height-label);
+  overflow-wrap: anywhere;
+}
+
+.lt-inspect-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lt-space-6);
+}
+
+.lt-inspect-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--lt-space-8);
+}
+
+.lt-inspect-label {
+  flex: 0 0 96px;
+  color: var(--lt-secondary);
+}
+
+.lt-inspect-value {
+  flex: 1;
+  color: var(--lt-text);
+  overflow-wrap: anywhere;
+}
+
+.lt-inspect-token {
+  flex: 0 0 auto;
+  color: var(--lt-selection);
+  font-size: var(--lt-font-size-caption);
+}
+
+/*
+ * The one row this panel exists for: a value hardcoded even though a token
+ * already holds it. A \`via\` token above reads as confirmation and stays
+ * quiet; this is the opposite — the token exists and the CSS ignored it —
+ * so it gets the same red the audits use for a real problem, not a footnote.
+ */
+.lt-inspect-token[data-state="unused"] {
+  padding: var(--lt-space-2) var(--lt-space-6);
+  border-radius: var(--lt-radius-sm);
+  background: #e5484d;
+  color: #fff;
+  font-weight: 600;
+}
+
+.lt-inspect-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-sm);
+}
+
 /* ------------------------------------------------------------- disabled */
 
 .lt-toast {
