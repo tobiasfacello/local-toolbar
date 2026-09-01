@@ -1,4 +1,4 @@
-import { HALO_DARK, scale, SELECTION } from '@local-toolbar/tokens';
+import { HALO_DARK, HALO_LIGHT, scale, SELECTION } from '@local-toolbar/tokens';
 import type { BoxModel, EdgeSizes, Gap, Rect } from '../measure/types.js';
 
 /**
@@ -112,4 +112,43 @@ export const drawGap = (ctx: CanvasRenderingContext2D, gap: Gap): void => {
 	ctx.fillStyle = HALO_DARK;
 	ctx.fillText(label, midX, midY);
 	ctx.restore();
+};
+
+const XRAY_OFFSET = 0.5;
+
+/**
+ * Strokes every element's rect x-ray reveals — the walk that produced `rects`
+ * already happened elsewhere; this only draws what it found.
+ *
+ * mesurer does this by appending `.xray-mode * { outline: solid 1px blue !important }`
+ * to the host document's `<head>`. That is exactly the contamination the
+ * closed shadow root exists to rule out, so this strokes the same rects on
+ * our own canvas instead.
+ *
+ * Each rect gets the halo pair from draw.ts, not a single stroke: a flat
+ * colour has no guaranteed contrast against a background we do not control,
+ * and x-ray can be putting thousands of these on screen at once rather than
+ * the one `drawHighlight` was built for. SELECTION stays out of it on
+ * purpose — it is the only accent this system has, reserved for an actual
+ * selection, and painting every element with it would read as "all of this
+ * is picked" instead of "here is the structure".
+ */
+export const drawXray = (ctx: CanvasRenderingContext2D, rects: Rect[]): void => {
+	ctx.lineWidth = 1;
+	for (const rect of rects) {
+		ctx.strokeStyle = HALO_DARK;
+		ctx.strokeRect(
+			rect.left + XRAY_OFFSET,
+			rect.top + XRAY_OFFSET,
+			Math.max(0, rect.width - XRAY_OFFSET * 2),
+			Math.max(0, rect.height - XRAY_OFFSET * 2),
+		);
+		ctx.strokeStyle = HALO_LIGHT;
+		ctx.strokeRect(
+			rect.left - XRAY_OFFSET,
+			rect.top - XRAY_OFFSET,
+			rect.width + XRAY_OFFSET * 2,
+			rect.height + XRAY_OFFSET * 2,
+		);
+	}
 };

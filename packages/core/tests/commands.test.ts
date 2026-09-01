@@ -14,6 +14,8 @@ const stubDeps = (overrides: Partial<CommandDeps> = {}): CommandDeps => ({
 	toggleFreeze: vi.fn(),
 	toggleMeasure: () => {},
 	measuring: () => false,
+	toggleRulers: vi.fn(),
+	toggleXray: vi.fn(),
 	toggleComments: vi.fn(),
 	openCommentCount: () => 0,
 	runAudit: vi.fn(),
@@ -165,5 +167,42 @@ describe('createCommands', () => {
 		const deps = stubDeps({ toggleMeasure });
 		createCommands(deps).find((c) => c.id === 'measure')?.run();
 		expect(toggleMeasure).toHaveBeenCalledTimes(1);
+	});
+
+	it('offers rulers in the medición section on R, gated on the inspector like measure', () => {
+		const disabled = createCommands(stubDeps()).find((c) => c.id === 'rulers');
+		expect(disabled?.section).toBe('medición');
+		expect(disabled?.shortcut).toBe('R');
+		expect(disabled?.enabled()).toBe(false);
+
+		const enabled = createCommands(stubDeps({ inspectorActive: () => true })).find(
+			(c) => c.id === 'rulers',
+		);
+		expect(enabled?.enabled()).toBe(true);
+	});
+
+	it('runs toggleRulers for the rulers command', () => {
+		const toggleRulers = vi.fn();
+		const deps = stubDeps({ toggleRulers });
+		createCommands(deps).find((c) => c.id === 'rulers')?.run();
+		expect(toggleRulers).toHaveBeenCalledTimes(1);
+	});
+
+	it('offers x-ray on X, gated on the inspector like measure', () => {
+		const disabled = createCommands(stubDeps()).find((c) => c.id === 'xray');
+		expect(disabled?.shortcut).toBe('X');
+		expect(disabled?.enabled()).toBe(false);
+
+		const enabled = createCommands(stubDeps({ inspectorActive: () => true })).find(
+			(c) => c.id === 'xray',
+		);
+		expect(enabled?.enabled()).toBe(true);
+	});
+
+	it('runs toggleXray for the xray command', () => {
+		const toggleXray = vi.fn();
+		const deps = stubDeps({ toggleXray });
+		createCommands(deps).find((c) => c.id === 'xray')?.run();
+		expect(toggleXray).toHaveBeenCalledTimes(1);
 	});
 });

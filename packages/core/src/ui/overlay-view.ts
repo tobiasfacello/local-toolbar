@@ -1,13 +1,16 @@
 import { createEffect, onCleanup } from 'solid-js';
 import { readBoxModel } from '../measure/box-model.js';
 import { relate } from '../measure/distance.js';
+import type { Rect } from '../measure/types.js';
 import type { Store } from '../store.js';
 import { drawHighlight } from './draw.js';
-import { drawBoxModel, drawGap } from './measure-view.js';
+import { drawBoxModel, drawGap, drawXray } from './measure-view.js';
 
 export interface OverlayHandlers {
 	onCopy: () => void;
 	onClear: () => void;
+	/** Supplied from outside, not computed here — see bootstrap.ts's `xrayElements`. */
+	xrayRects: () => Rect[];
 }
 
 const LABEL_OFFSET_PX = 28;
@@ -79,6 +82,11 @@ export const createOverlayView = (
 		ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
 		ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
 
+		// The whole page's structure first, everything else on top of it: x-ray
+		// is the base layer this overlay's own picks still need to stand out
+		// against.
+		if (store.xray()) drawXray(ctx, handlers.xrayRects());
+
 		// Picked elements stay drawn; the hovered one goes on top. Each entry
 		// carries its own element, so scrolling repaints it at its new bounds.
 		for (const entry of store.selection()) {
@@ -113,6 +121,7 @@ export const createOverlayView = (
 		store.active();
 		store.measuring();
 		store.comparing();
+		store.xray();
 		schedulePaint();
 	});
 

@@ -293,6 +293,70 @@ describe('mountOverlay', () => {
 		expect(event.defaultPrevented).toBe(false);
 	});
 
+	it('yields R to typing, like the other bare-letter shortcuts', () => {
+		mount();
+		press('a', { altKey: true }); // the switch that owns 'r' is gated on this
+		const input = document.createElement('input');
+		document.body.append(input);
+		const event = new KeyboardEvent('keydown', {
+			key: 'r',
+			bubbles: true,
+			cancelable: true,
+		});
+		input.dispatchEvent(event);
+		expect(event.defaultPrevented).toBe(false);
+	});
+
+	it('yields X to typing, like the other bare-letter shortcuts', () => {
+		mount();
+		press('a', { altKey: true }); // the switch that owns 'x' is gated on this
+		const input = document.createElement('input');
+		document.body.append(input);
+		const event = new KeyboardEvent('keydown', {
+			key: 'x',
+			bubbles: true,
+			cancelable: true,
+		});
+		input.dispatchEvent(event);
+		expect(event.defaultPrevented).toBe(false);
+	});
+
+	it('claims R and X only once the inspector is on, like every other bare letter here', () => {
+		mount();
+		// No `press('a', { altKey: true })` first: the switch that owns these two
+		// keys is gated on `store.active()`, so with the inspector off neither one
+		// should claim the key at all.
+		const r = new KeyboardEvent('keydown', { key: 'r', cancelable: true });
+		document.dispatchEvent(r);
+		expect(r.defaultPrevented).toBe(false);
+
+		const x = new KeyboardEvent('keydown', { key: 'x', cancelable: true });
+		document.dispatchEvent(x);
+		expect(x.defaultPrevented).toBe(false);
+	});
+
+	it('walks the DOM once when X-ray turns on, and not again to turn it off', () => {
+		// jsdom has no canvas 2d context (see the `context2d` catches this file's
+		// other tests already trigger), so `paint()` itself never runs here and
+		// this cannot see whether a per-frame implementation re-walks the tree —
+		// that part is a code-reading guarantee, not a testable one in this suite.
+		// What this does cover: the effect in bootstrap.ts that keeps `xrayCache`
+		// in sync with `store.xray()` walks only on the transition to on, not on
+		// every change of the signal — a regression that dropped the ternary and
+		// walked unconditionally would still toggle x-ray correctly, and this is
+		// the only thing that would catch it.
+		mount();
+		press('a', { altKey: true });
+		const walk = vi.spyOn(document, 'querySelectorAll');
+
+		press('x'); // on: walks once
+		const callsAfterOn = walk.mock.calls.length;
+		expect(callsAfterOn).toBeGreaterThan(0);
+
+		press('x'); // off: drops the cache, walks zero more times
+		expect(walk.mock.calls.length).toBe(callsAfterOn);
+	});
+
 	// A plain (non-`PointerEvent`) `MouseEvent` still fires 'pointerdown'/'pointerup'
 	// listeners in jsdom — dispatch matches on the event's `type` string, not its
 	// constructor — and the guide handlers only ever read `clientX`/`clientY`/

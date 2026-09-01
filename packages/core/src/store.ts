@@ -22,6 +22,13 @@ export const createStore = () => {
 	const [guiding, setGuiding] = createSignal(false);
 	const [guides, setGuides] = createSignal<Guide[]>([]);
 	const [selectedGuideIds, setSelectedGuideIds] = createSignal<string[]>([]);
+	// `R`: the pixel rulers along the top and left edges. Nothing to keep across
+	// a toggle — unlike guides, a ruler has no placed state of its own.
+	const [rulers, setRulers] = createSignal(false);
+	// `X`: whether every element's rect is stroked on the canvas right now. The
+	// rects themselves are gathered outside the store (see bootstrap.ts) — this
+	// is only the on/off the rest of the overlay reacts to.
+	const [xray, setXray] = createSignal(false);
 
 	const clearSelection = () => setSelection([]);
 
@@ -86,6 +93,11 @@ export const createStore = () => {
 			setGuiding(false);
 			setGuides([]);
 			clearGuideSelection();
+			// Rulers and x-ray are readings taken while the inspector is on, not
+			// state to carry into the next session — same cascade as everything
+			// else here.
+			setRulers(false);
+			setXray(false);
 		}
 	};
 
@@ -114,6 +126,10 @@ export const createStore = () => {
 		selectedGuideIds,
 		selectGuide,
 		clearGuideSelection,
+		rulers,
+		setRulers,
+		xray,
+		setXray,
 	};
 };
 

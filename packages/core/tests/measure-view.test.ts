@@ -1,9 +1,11 @@
-import { SELECTION } from '@local-toolbar/tokens';
+import { HALO_DARK, HALO_LIGHT, SELECTION } from '@local-toolbar/tokens';
 import { describe, expect, it, vi } from 'vitest';
-import { drawBoxModel, drawGap } from '../src/ui/measure-view.js';
+import type { Rect } from '../src/measure/types.js';
+import { drawBoxModel, drawGap, drawXray } from '../src/ui/measure-view.js';
 
 const context = () => ({
 	fillRect: vi.fn(),
+	strokeRect: vi.fn(),
 	beginPath: vi.fn(),
 	moveTo: vi.fn(),
 	lineTo: vi.fn(),
@@ -290,5 +292,75 @@ describe('drawGap', () => {
 		expect(chipLeft + chipWidth).toBeGreaterThanOrEqual(50);
 		expect(chipTop).toBeLessThanOrEqual(112);
 		expect(chipTop + chipHeight).toBeGreaterThanOrEqual(112);
+	});
+});
+
+/**
+ * `context()`'s `strokeStyle` is a plain property, same trap as `fillStyle`
+ * above: wrapping `strokeRect` is what lets a test see which colour was live
+ * at the moment each ring was actually stroked.
+ */
+const recordingStrokeContext = () => {
+	const ctx = context();
+	const strokes: Array<{ style: string; rect: number[] }> = [];
+	ctx.strokeRect = vi.fn((...rect: number[]) => {
+		strokes.push({ style: ctx.strokeStyle as string, rect });
+	});
+	return { ctx, strokes };
+};
+
+describe('drawXray', () => {
+	const rect: Rect = { left: 10, top: 20, width: 100, height: 50 };
+
+	it('draws nothing for an empty list of rects', () => {
+		const ctx = context();
+
+		drawXray(ctx as unknown as CanvasRenderingContext2D, []);
+
+		expect(ctx.strokeRect).not.toHaveBeenCalled();
+	});
+
+	it('strokes each rect twice, once per halo colour', () => {
+		const { ctx, strokes } = recordingStrokeContext();
+
+		drawXray(ctx as unknown as CanvasRenderingContext2D, [rect, { ...rect, left: 200 }]);
+
+		expect(strokes).toHaveLength(4);
+	});
+
+	// The accent is reserved for an actual selection — x-ray puts potentially
+	// thousands of rects on screen at once, and painting all of them with the
+	// one hue this design system treats as meaningful would make everything
+	// read as "selected". A flat single-colour implementation, or one that
+	// reached for SELECTION instead of the halo pair, passes the count test
+	// above unchanged but fails this one.
+	it('uses exactly the halo pair, never the accent colour or a single flat stroke', () => {
+		const { ctx, strokes } = recordingStrokeContext();
+
+		drawXray(ctx as unknown as CanvasRenderingContext2D, [rect]);
+
+		const styles = new Set(strokes.map((entry) => entry.style));
+		expect(styles).toEqual(new Set([HALO_DARK, HALO_LIGHT]));
+	});
+
+	// Sharper than the count test: an implementation that strokes the same
+	// rect twice with two colours but never actually offsets either ring
+	// would still pass every assertion above.
+	it('flanks the rect with one ring drawn inside it and one drawn outside it', () => {
+		const { ctx, strokes } = recordingStrokeContext();
+
+		drawXray(ctx as unknown as CanvasRenderingContext2D, [rect]);
+
+		const dark = strokes.find((entry) => entry.style === HALO_DARK)?.rect;
+		const light = strokes.find((entry) => entry.style === HALO_LIGHT)?.rect;
+		expect(dark).toBeDefined();
+		expect(light).toBeDefined();
+
+		// The dark ring sits inside the rect's own edges...
+		expect(dark?.[0]).toBeGreaterThan(rect.left);
+		expect(dark?.[1]).toBeGreaterThan(rect.top);
+		// ...the light ring sits outside them.
+		expect(light?.[0]).toBeLessThan(rect.left);
+		expect(light?.[1]).toBeLessThan(rect.top);
 	});
 });

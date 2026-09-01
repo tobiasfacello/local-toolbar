@@ -41,6 +41,8 @@ export interface CommandDeps {
 	toggleFreeze: () => void;
 	toggleMeasure: () => void;
 	measuring: () => boolean;
+	toggleRulers: () => void;
+	toggleXray: () => void;
 	toggleComments: () => void;
 	openCommentCount: () => number;
 	runAudit: () => void;
@@ -183,6 +185,32 @@ export const createCommands = (deps: CommandDeps): Command[] => [
 		enabled: deps.inspectorActive,
 		disabledReason: 'Necesita el inspector encendido',
 		run: deps.toggleMeasure,
+	},
+	{
+		id: 'rulers',
+		title: 'Reglas',
+		aliases: ['regla', 'pixels', 'grid', 'medidas'],
+		section: 'medición',
+		icon: 'ruler',
+		shortcut: 'R',
+		quick: false,
+		// Same reasoning as freeze and measure: nothing worth drawing until the
+		// inspector is on.
+		enabled: deps.inspectorActive,
+		disabledReason: 'Necesita el inspector encendido',
+		run: deps.toggleRulers,
+	},
+	{
+		id: 'xray',
+		title: 'X-ray',
+		aliases: ['rayos x', 'estructura', 'outline', 'dom'],
+		section: 'medición',
+		icon: 'layers',
+		shortcut: 'X',
+		quick: false,
+		enabled: deps.inspectorActive,
+		disabledReason: 'Necesita el inspector encendido',
+		run: deps.toggleXray,
 	},
 	{
 		id: 'comment',

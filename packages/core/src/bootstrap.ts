@@ -54,6 +54,7 @@ import { createPaletteView } from './ui/palette-view.js';
 import { createPanelsView, type Panel } from './ui/panels-view.js';
 import { createPillView } from './ui/pill-view.js';
 import { readAnchor, type PillAnchor } from './ui/pill-position.js';
+import { createRulersView } from './ui/rulers-view.js';
 import { commentCursorCss, overlayCss } from './ui/styles.js';
 
 /** How long a "switched off" message stays before it stops being useful. */
@@ -338,6 +339,33 @@ const mountUi = (options: MountOptions): (() => void) => {
 		store.addGuide({ id: crypto.randomUUID(), orientation, position });
 	});
 
+	// -------------------------------------------------------------------- x-ray
+
+	// The elements x-ray is currently showing, or empty while it is off. Kept
+	// in sync with `store.xray()` by the effect below, so every code path that
+	// can turn x-ray off — Escape, hiding, disabling, not just the `X` key
+	// itself — drops the reference the same way.
+	let xrayCache: Element[] = [];
+
+	/**
+	 * Walks the whole document once, the same shape as `guideCandidates`.
+	 *
+	 * The cost this avoids is the walk itself, not reading a rect: the effect
+	 * below runs it exactly once per toggle-on, never per frame. `xrayRects`
+	 * then re-reads `getBoundingClientRect` on this same cached list on every
+	 * paint, which is what keeps the outlines tracking scroll and resize
+	 * without ever re-querying the tree — a full `querySelectorAll('*')` on a
+	 * large page is what would make x-ray the slowest thing running on it.
+	 */
+	const xrayElements = (): Element[] =>
+		Array.from(document.querySelectorAll('*')).filter((element) => !host.contains(element));
+
+	const xrayRects = (): Rect[] =>
+		xrayCache
+			.filter((element) => element.isConnected)
+			.map((element) => element.getBoundingClientRect())
+			.filter((rect) => rect.width > 0 && rect.height > 0);
+
 	const a11y = createA11yTool({ loadAxe, excludeHost: host });
 	const layout = createLayoutTool({ excludeHost: host });
 	const typography = createTypographyTool({ excludeHost: host });
@@ -514,6 +542,12 @@ const mountUi = (options: MountOptions): (() => void) => {
 		toggleMeasure: (): void => {
 			store.setMeasuring(!store.measuring());
 		},
+		toggleRulers: (): void => {
+			store.setRulers(!store.rulers());
+		},
+		toggleXray: (): void => {
+			store.setXray(!store.xray());
+		},
 		toggleComments: (): void => {
 			if (session.mode() === 'off') {
 				if (settings.hidden()) settings.setHidden(false);
@@ -537,6 +571,8 @@ const mountUi = (options: MountOptions): (() => void) => {
 		toggleFreeze: actions.toggleFreeze,
 		toggleMeasure: actions.toggleMeasure,
 		measuring: store.measuring,
+		toggleRulers: actions.toggleRulers,
+		toggleXray: actions.toggleXray,
 		toggleComments: actions.toggleComments,
 		openCommentCount: () => comments.visible().length,
 		runAudit: () => void runAudit(),
@@ -783,6 +819,18 @@ const mountUi = (options: MountOptions): (() => void) => {
 				store.setGuiding(!store.guiding());
 				return;
 			}
+			case 'r':
+			case 'R': {
+				event.preventDefault();
+				actions.toggleRulers();
+				return;
+			}
+			case 'x':
+			case 'X': {
+				event.preventDefault();
+				actions.toggleXray();
+				return;
+			}
 			case 'Backspace': {
 				// Silently does nothing with an empty selection, same as `T` with
 				// nothing hovered — a shortcut with no target is not an error.
@@ -905,10 +953,14 @@ const mountUi = (options: MountOptions): (() => void) => {
 		createOverlayView(store, shadow, {
 			onCopy: () => void copyContexts(store.selection()),
 			onClear: () => store.clearSelection(),
+			xrayRects,
 		});
 		// After the overlay view: a guide is meant to sit visually on top of the
 		// box model bands and highlight ring it draws, not under them.
 		createGuidesView({ guides: store.guides, selectedGuideIds: store.selectedGuideIds }, shadow);
+		// After guides too: a full-length guide line would otherwise cut across
+		// the ruler's own edge band and the numbers on it.
+		createRulersView({ rulers: store.rulers }, shadow);
 		createPanelsView(
 			{
 				panel,
@@ -958,6 +1010,13 @@ const mountUi = (options: MountOptions): (() => void) => {
 			// screen, fully clickable, still swallowing the host page's clicks.
 			if (settings.hidden() || !settings.available()) host.setAttribute('data-lt-hidden', '');
 			else host.removeAttribute('data-lt-hidden');
+		});
+		// The one place `xrayCache` is written. Runs once per flip of `store.xray()`
+		// — never on a hover or scroll — so every way that boolean can end up false
+		// (the `X` key, but just as much `setActive(false)`'s whole cascade) drops
+		// the reference the same way, instead of each caller having to remember to.
+		createEffect(() => {
+			xrayCache = store.xray() ? xrayElements() : [];
 		});
 		createCommentsView(comments, session, shadow, {
 			onSubmit: (body, attachments) => void submitComment(body, attachments),

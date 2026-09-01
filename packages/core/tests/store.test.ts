@@ -197,4 +197,43 @@ describe('createStore', () => {
 			});
 		});
 	});
+
+	describe('rulers and x-ray', () => {
+		it('starts with both off', () => {
+			createRoot((dispose) => {
+				const store = createStore();
+				expect(store.rulers()).toBe(false);
+				expect(store.xray()).toBe(false);
+				dispose();
+			});
+		});
+
+		it('toggles independently of each other', () => {
+			createRoot((dispose) => {
+				const store = createStore();
+				store.setRulers(true);
+				expect(store.rulers()).toBe(true);
+				expect(store.xray()).toBe(false);
+				store.setXray(true);
+				expect(store.rulers()).toBe(true);
+				expect(store.xray()).toBe(true);
+				dispose();
+			});
+		});
+
+		it('turning the inspector off also turns off rulers and x-ray', () => {
+			createRoot((dispose) => {
+				const store = createStore();
+				store.setActive(true);
+				store.setRulers(true);
+				store.setXray(true);
+
+				store.setActive(false);
+
+				expect(store.rulers()).toBe(false);
+				expect(store.xray()).toBe(false);
+				dispose();
+			});
+		});
+	});
 });
