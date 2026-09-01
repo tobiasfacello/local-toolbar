@@ -17,6 +17,7 @@ import { loadAxe } from './diagnostics/axe-loader.js';
 import { createLayoutTool } from './diagnostics/layout.js';
 import { resolveFindings } from './diagnostics/resolve.js';
 import { createFindingsStore } from './diagnostics/store.js';
+import type { FindingKind } from './diagnostics/types.js';
 import { createTypographyTool } from './diagnostics/typography-audit.js';
 import { createContextResolver, resolveContext } from './engine/context.js';
 import {
@@ -52,6 +53,12 @@ const TOAST_MS = 4000;
 
 const HOST_ATTRIBUTE = 'data-local-toolbar';
 const COMMENTING_ATTRIBUTE = 'data-local-toolbar-commenting';
+
+/**
+ * What pressing `A` runs. Open Graph is a separate action on its own shortcut,
+ * so it stays out of this set even though it shares the finding store.
+ */
+const AUDIT_KINDS: FindingKind[] = ['a11y', 'layout', 'typography'];
 
 /**
  * Whether a keystroke belongs to whatever the user is typing into.
@@ -238,13 +245,13 @@ const mountUi = (options: MountOptions): (() => void) => {
 		try {
 			await a11y.start((batch) => findings.merge(batch));
 		} catch (error) {
+			// Axe failing to load says nothing about layout or typography, which
+			// read the DOM directly and have nothing to load in the first place —
+			// so unlike this catch, it does not return.
 			const reason = error instanceof Error ? error.message : String(error);
 			findings.markUnavailable('a11y', reason);
 			console.info(`[local-toolbar] accessibility audit unavailable — ${reason}`);
-			return;
 		}
-		// Neither scans anything beyond the DOM already in front of them, so
-		// unlike axe they have nothing to fail to load.
 		await layout.start((batch) => findings.merge(batch));
 		await typography.start((batch) => findings.merge(batch));
 		// resolveContext, not the hover resolver: a batch has no stale entries to
@@ -255,9 +262,9 @@ const mountUi = (options: MountOptions): (() => void) => {
 			(element) => resolveContext(element, resolverDeps),
 			(id, context) => findings.attachContext(id, context),
 		);
-		const total = findings.countFor('a11y');
+		const total = findings.findings().filter((finding) => AUDIT_KINDS.includes(finding.kind)).length;
 		console.info(
-			`[local-toolbar] accessibility audit: ${total} issue${total === 1 ? '' : 's'}` +
+			`[local-toolbar] audit: ${total} issue${total === 1 ? '' : 's'}` +
 				`${total > 0 ? ' — press ⌘⇧C to copy them with their source locations' : ''}`,
 		);
 	};
@@ -417,11 +424,12 @@ const mountUi = (options: MountOptions): (() => void) => {
 		toggleComments: actions.toggleComments,
 		openCommentCount: () => comments.visible().length,
 		runAudit: () => void runAudit(),
-		// countFor('a11y'), not findings().length: the palette badge and the
-		// "Copiar los hallazgos" enablement are both about the accessibility
-		// audit specifically, and the store also carries Open Graph findings —
-		// counting everything made an Open Graph scan light up the a11y badge.
-		findingCount: () => findings.countFor('a11y'),
+		// Filtered to AUDIT_KINDS, not findings().length: the palette badge and
+		// the "Copiar los hallazgos" enablement are both about what `A` runs, and
+		// the store also carries Open Graph findings — counting everything made
+		// an Open Graph scan light up the Audit badge.
+		findingCount: () =>
+			findings.findings().filter((finding) => AUDIT_KINDS.includes(finding.kind)).length,
 		inspectOpenGraph: () => void inspectOpenGraph(),
 		openInEditor: () => {
 			const source = store.context()?.source;

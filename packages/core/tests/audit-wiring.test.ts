@@ -1,0 +1,201 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('bippy', () => ({
+	getFiberFromHostInstance: () => null,
+	getDisplayName: () => null,
+	isCompositeFiber: () => false,
+	isInstrumentationActive: () => true,
+	safelyInstallRDTHook: vi.fn(),
+}));
+
+vi.mock('bippy/source', () => ({
+	getSource: async () => null,
+	getOwnerStack: async () => [],
+}));
+
+/**
+ * Every test in this file exercises the one a11y failure mode that matters
+ * here: axe never loaded. That must not also take layout and typography
+ * down with them, since neither depends on it.
+ */
+vi.mock('../src/diagnostics/axe-loader.js', () => ({
+	loadAxe: () => Promise.reject(new Error('axe unavailable in test')),
+}));
+
+const { mountOverlay } = await import('../src/bootstrap.js');
+
+const disposers: Array<() => void> = [];
+const mount = () => {
+	const dispose = mountOverlay();
+	disposers.push(dispose);
+	return dispose;
+};
+
+const press = (key: string, modifiers: Partial<KeyboardEventInit> = {}) =>
+	document.dispatchEvent(new KeyboardEvent('keydown', { key, ...modifiers }));
+
+/** Lets the audit's chain of awaits (start → resolveFindings) settle. */
+const flush = async (): Promise<void> => {
+	for (let step = 0; step < 5; step += 1) {
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	}
+};
+
+/**
+ * The closed shadow root the overlay normally attaches hides the palette
+ * from a test. Opened the same way `bootstrap.test.ts` does it, scoped so it
+ * only affects tests that opt in.
+ */
+const openShadow = (): void => {
+	const attach = Element.prototype.attachShadow;
+	vi.spyOn(Element.prototype, 'attachShadow').mockImplementation(function (
+		this: Element,
+		init: ShadowRootInit,
+	) {
+		return attach.call(this, { ...init, mode: 'open' });
+	});
+};
+
+const shadowOf = (): ShadowRoot => {
+	const host = document.querySelector('[data-local-toolbar]') as HTMLElement;
+	return host.shadowRoot as ShadowRoot;
+};
+
+/**
+ * Toggles the palette with `?`, open or closed.
+ *
+ * Opening focuses the search box, and nothing blurs it again on close — so a
+ * second toggle in the same test would find `shadow.activeElement` still the
+ * search input, read that as "the caret is in a field" via `typing()`, and
+ * swallow this very `?` before the palette handler ever saw it. Blurring
+ * first is what makes the palette toggle reliably more than once per test.
+ */
+const togglePalette = (): void => {
+	(shadowOf().activeElement as HTMLElement | null)?.blur();
+	press('?');
+};
+
+const rowByTitle = (title: string): HTMLElement | undefined =>
+	Array.from(shadowOf().querySelectorAll<HTMLElement>('.lt-palette-row')).find(
+		(candidate) => candidate.querySelector('.lt-palette-title')?.textContent === title,
+	);
+
+/** Opens the palette and clicks the row whose title matches exactly. */
+const runCommand = (title: string): void => {
+	togglePalette();
+	rowByTitle(title)?.click();
+};
+
+const badgeFor = (title: string): string | null => {
+	togglePalette();
+	const badge = rowByTitle(title)?.querySelector('.lt-pill-badge')?.textContent ?? null;
+	togglePalette(); // close it again, so the next open starts from a clean, blurred slate
+	return badge;
+};
+
+/** jsdom computes no layout, so the rect an audit needs is stubbed directly. */
+const stubRect = (
+	element: HTMLElement,
+	box: { left: number; top: number; width: number; height: number },
+): void => {
+	element.getBoundingClientRect = () =>
+		({
+			left: box.left,
+			top: box.top,
+			width: box.width,
+			height: box.height,
+			right: box.left + box.width,
+			bottom: box.top + box.height,
+			x: box.left,
+			y: box.top,
+		}) as DOMRect;
+};
+
+/**
+ * Content that gives layout and typography something to find, independent of
+ * whatever axe is doing: two siblings whose padding is off the page's own
+ * scale, and a font-size written by hand that duplicates a declared token.
+ */
+const seedFindableContent = (): void => {
+	const style = document.createElement('style');
+	style.textContent = ':root { --space-3: 24px; --text-lg: 18px; }';
+	document.head.append(style);
+
+	const container = document.createElement('div');
+	for (const left of [0, 200]) {
+		const thumb = document.createElement('div');
+		thumb.className = 'thumb';
+		thumb.style.paddingTop = '22px';
+		stubRect(thumb, { left, top: 0, width: 50, height: 20 });
+		container.append(thumb);
+	}
+	document.body.append(container);
+
+	const paragraph = document.createElement('p');
+	paragraph.style.fontSize = '18px';
+	paragraph.textContent = 'Hardcodeado';
+	document.body.append(paragraph);
+};
+
+beforeEach(() => {
+	localStorage.clear();
+	sessionStorage.clear();
+	document.head.replaceChildren();
+	document.body.replaceChildren();
+});
+
+afterEach(() => {
+	while (disposers.length > 0) disposers.pop()?.();
+	document.body.innerHTML = '';
+	document.head.replaceChildren();
+	localStorage.clear();
+	sessionStorage.clear();
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+});
+
+describe('running the audit when axe is unavailable', () => {
+	it('still merges layout and typography findings, and lets them be copied', async () => {
+		openShadow();
+		seedFindableContent();
+		mount();
+
+		runCommand('Audit');
+		await flush();
+
+		// jsdom has no Clipboard API of its own; stubbed the same way copy.test.ts
+		// stubs it for the action this command calls under the hood.
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+		runCommand('Copiar los hallazgos');
+		await flush();
+
+		// A change to the implementation that put layout/typography's `.start()`
+		// back behind a11y's early return would leave findingCount at 0, the row
+		// disabled, and this call never made — the same failure the badge and
+		// console assertions below would also catch, from a different angle.
+		expect(writeText).toHaveBeenCalledTimes(1);
+		const copied = writeText.mock.calls[0][0];
+		expect(copied).toContain('fuera de la escala');
+		expect(copied).toContain('debería ser var(--text-lg)');
+	});
+
+	it('reflects every audited kind in the badge and the completion message, not just a11y', async () => {
+		openShadow();
+		seedFindableContent();
+		mount();
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+
+		runCommand('Audit');
+		await flush();
+
+		// 2 off-scale padding findings (layout) + 1 hardcoded-token finding
+		// (typography) + 0 from a11y, which never ran.
+		expect(badgeFor('Audit')).toBe('3');
+
+		const summary = info.mock.calls
+			.map((call) => String(call[0]))
+			.find((message) => message.startsWith('[local-toolbar] audit:'));
+		expect(summary).toBe('[local-toolbar] audit: 3 issues — press ⌘⇧C to copy them with their source locations');
+	});
+});
