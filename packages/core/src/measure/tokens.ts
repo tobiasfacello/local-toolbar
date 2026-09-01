@@ -27,7 +27,7 @@ export const readTokens = (root: Document = document): TokenIndex => {
 			if (rule instanceof CSSStyleRule) {
 				const { style } = rule;
 				for (let index = 0; index < style.length; index += 1) {
-					const property = style[index] as string;
+					const property = style[index];
 					if (!property.startsWith('--')) continue;
 					byName.set(property, normalise(style.getPropertyValue(property)));
 				}

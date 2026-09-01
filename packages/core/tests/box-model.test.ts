@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readBoxModel } from '../src/measure/box-model.js';
 
 /** jsdom computes no layout, so the rect is stubbed and the styles are real. */
-const elementWith = (styles: Record<string, string>, rect: Partial<DOMRect> = {}) => {
+const elementWith = (styles: Record<string, string>) => {
 	const element = document.createElement('div');
 	for (const [property, value] of Object.entries(styles)) {
 		element.style.setProperty(property, value);

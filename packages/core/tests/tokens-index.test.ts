@@ -35,14 +35,15 @@ describe('readTokens', () => {
 
 	it('survives a stylesheet it cannot read', () => {
 		styleSheet(':root { --space-3: 24px; }');
-		const blocked = document.createElement('style');
-		document.head.append(blocked);
-		Object.defineProperty(blocked, 'sheet', {
-			get: () => ({
-				get cssRules(): CSSRuleList {
-					throw new DOMException('cross-origin');
-				},
-			}),
+		const realSheets = Array.from(document.styleSheets);
+		const throwingSheet = {
+			get cssRules(): CSSRuleList {
+				throw new DOMException('cross-origin');
+			},
+		} as CSSStyleSheet;
+		Object.defineProperty(document, 'styleSheets', {
+			value: [...realSheets, throwingSheet],
+			configurable: true,
 		});
 
 		expect(readTokens().byName.get('--space-3')).toBe('24px');
