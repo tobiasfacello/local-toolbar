@@ -1,3 +1,4 @@
+import { SELECTION } from '@local-toolbar/tokens';
 import { describe, expect, it, vi } from 'vitest';
 import { drawBoxModel, drawGap } from '../src/ui/measure-view.js';
 
@@ -29,6 +30,28 @@ const box = {
 		border: { top: 2, right: 2, bottom: 2, left: 2 },
 		padding: { top: 12, right: 12, bottom: 12, left: 12 },
 	},
+};
+
+// SELECTION's own channels, decoded the same way the implementation does, so
+// a test can check a fillStyle traces back to the token instead of a literal
+// invented in measure-view.ts.
+const [SELECTION_R, SELECTION_G, SELECTION_B] = [1, 3, 5].map((start) =>
+	Number.parseInt(SELECTION.slice(start, start + 2), 16),
+);
+
+/**
+ * `context()`'s `fillStyle` is a plain property: by the time a test reads it,
+ * every band has already overwritten it with the next one's colour, so a
+ * per-call colour assertion against it would be vacuous. This wraps `fillRect`
+ * to snapshot `fillStyle` at the moment each call happens.
+ */
+const recordingContext = () => {
+	const ctx = context();
+	const fills: string[] = [];
+	ctx.fillRect = vi.fn((..._args: number[]) => {
+		fills.push(ctx.fillStyle);
+	});
+	return { ctx, fills };
 };
 
 describe('drawBoxModel', () => {
@@ -80,6 +103,56 @@ describe('drawBoxModel', () => {
 		);
 	});
 
+	// Only the margin band had an exact-geometry test above; the "13 total
+	// rects" / "9 after flattening margin" counts do not distinguish border and
+	// padding rects from each other at all. A `paintBand(ctx, box.padding,
+	// box.edges.border, BORDER_FILL)` swap — framing the wrong outer box while
+	// still using the right edge set — produces four correctly *shaped* rects,
+	// just at the wrong position, and would pass every other test in this file.
+	it('decomposes the border band into the exact four rects around the padding box', () => {
+		const ctx = context();
+
+		drawBoxModel(ctx as unknown as CanvasRenderingContext2D, box);
+
+		const rects = ctx.fillRect.mock.calls.map(([left, top, width, height]) => ({
+			left,
+			top,
+			width,
+			height,
+		}));
+		// border {10,20,180,100} framing padding {12,22,176,96} by edges {2,2,2,2}.
+		expect(rects).toEqual(
+			expect.arrayContaining([
+				{ left: 10, top: 20, width: 180, height: 2 }, // top
+				{ left: 10, top: 118, width: 180, height: 2 }, // bottom
+				{ left: 10, top: 22, width: 2, height: 96 }, // left
+				{ left: 188, top: 22, width: 2, height: 96 }, // right
+			]),
+		);
+	});
+
+	it('decomposes the padding band into the exact four rects around the content box', () => {
+		const ctx = context();
+
+		drawBoxModel(ctx as unknown as CanvasRenderingContext2D, box);
+
+		const rects = ctx.fillRect.mock.calls.map(([left, top, width, height]) => ({
+			left,
+			top,
+			width,
+			height,
+		}));
+		// padding {12,22,176,96} framing content {24,34,152,72} by edges {12,12,12,12}.
+		expect(rects).toEqual(
+			expect.arrayContaining([
+				{ left: 12, top: 22, width: 176, height: 12 }, // top
+				{ left: 12, top: 106, width: 176, height: 12 }, // bottom
+				{ left: 12, top: 34, width: 12, height: 72 }, // left
+				{ left: 176, top: 34, width: 12, height: 72 }, // right
+			]),
+		);
+	});
+
 	it('fills the content box itself, not just the three bands around it', () => {
 		const ctx = context();
 
@@ -113,6 +186,41 @@ describe('drawBoxModel', () => {
 
 		// border band, padding band and content are unaffected: 4 + 4 + 1.
 		expect(ctx.fillRect.mock.calls.length).toBe(9);
+	});
+
+	// The file's own header comment claims a specific design — one hue, depth
+	// standing in for the hue DevTools has and this system does not — and
+	// nothing above pins it: a regression that fills every band with the same
+	// colour, or that hardcodes a new literal instead of reading SELECTION,
+	// passes every test above unchanged.
+	it('gives each of the four regions a different fillStyle', () => {
+		const { ctx, fills } = recordingContext();
+
+		drawBoxModel(ctx as unknown as CanvasRenderingContext2D, box);
+
+		// 13 calls collapse into 4 groups — margin x4, border x4, padding x4,
+		// content x1 — and every group must use its own colour.
+		expect(new Set(fills).size).toBe(4);
+	});
+
+	it('derives every band fillStyle from the SELECTION token, growing stronger from margin to content', () => {
+		const { ctx, fills } = recordingContext();
+
+		drawBoxModel(ctx as unknown as CanvasRenderingContext2D, box);
+
+		// Call order is margin(4), border(4), padding(4), content(1); one
+		// representative fillStyle per group is enough once distinctness is
+		// already covered above.
+		const [marginFill, borderFill, paddingFill, contentFill] = [fills[0], fills[4], fills[8], fills[12]];
+		const alphaOf = (style: string): number => Number(style.match(/,\s*([\d.]+)\)$/)?.[1]);
+
+		for (const style of [marginFill, borderFill, paddingFill, contentFill]) {
+			// Traces back to SELECTION's own channels, not a colour invented here.
+			expect(style).toContain(`rgba(${SELECTION_R}, ${SELECTION_G}, ${SELECTION_B},`);
+		}
+		expect(alphaOf(marginFill)).toBeLessThan(alphaOf(borderFill));
+		expect(alphaOf(borderFill)).toBeLessThan(alphaOf(paddingFill));
+		expect(alphaOf(paddingFill)).toBeLessThan(alphaOf(contentFill));
 	});
 });
 
