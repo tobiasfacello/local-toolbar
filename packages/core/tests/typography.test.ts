@@ -66,6 +66,46 @@ describe('readTypography', () => {
 		expect(readTypography(element, readTokens()).fontSize.via).toBe('--text-lg');
 	});
 
+	it('lets a literal inline style outrank a token rule that also matches', () => {
+		styleSheet(':root { --text-lg: 18px; } .title { font-size: var(--text-lg); }');
+		const element = document.createElement('p');
+		element.className = 'title';
+		element.style.fontSize = '20px';
+		document.body.append(element);
+
+		const size = readTypography(element, readTokens()).fontSize;
+		expect(size.value).toBe('20px');
+		expect(size.via).toBeNull();
+	});
+
+	it('lets a higher-specificity literal outrank a lower-specificity token rule', () => {
+		styleSheet(
+			':root { --text-lg: 18px; } #hero.title { font-size: 20px; } .title { font-size: var(--text-lg); }',
+		);
+		const element = document.createElement('p');
+		element.id = 'hero';
+		element.className = 'title';
+		document.body.append(element);
+
+		expect(readTypography(element, readTokens()).fontSize.via).toBeNull();
+	});
+
+	it('stops the ancestor walk at a nearer literal instead of a farther token', () => {
+		styleSheet(
+			':root { --text-lg: 18px; } .outer { font-size: var(--text-lg); } .inner { font-size: 20px; }',
+		);
+		const outer = document.createElement('div');
+		outer.className = 'outer';
+		const inner = document.createElement('div');
+		inner.className = 'inner';
+		const element = document.createElement('span');
+		inner.append(element);
+		outer.append(inner);
+		document.body.append(outer);
+
+		expect(readTypography(element, readTokens()).fontSize.via).toBeNull();
+	});
+
 	it('captures the own text of the element as a sample', () => {
 		const element = document.createElement('p');
 		element.textContent = 'Sobre mí';

@@ -31,7 +31,8 @@ type Property = (typeof PROPERTIES)[number];
 const MAX_SAMPLE = 40;
 
 interface Candidate {
-	name: string;
+	/** The `var()` name this declaration reached its value through, or null for a literal. */
+	name: string | null;
 	specificity: number;
 	order: number;
 	important: boolean;
@@ -110,11 +111,15 @@ const flatten = (root: Document, view: Window): FlatRule[] => {
 };
 
 /**
- * Which token each property reached its value through.
+ * Which token each property reached its value through — or null when the
+ * winning declaration was a literal.
  *
- * Walks up from the element because typography inherits: a `<span>` inside a
- * styled `<div>` has no rule of its own, and answering "no token" there would
- * be wrong in the most common case there is.
+ * Ranks every declaration of the property, `var()`-referencing or literal:
+ * a literal can still win the cascade (inline, or higher specificity), and
+ * discarding it before ranking is how a lower-priority `var()` rule would
+ * wrongly get credited. A literal winner also blocks inheritance exactly like
+ * a `var()` one does, so the ancestor walk stops at the first ancestor that
+ * declares the property at all, not the first that names a token.
  */
 const varReferences = (
 	element: Element,
@@ -129,14 +134,15 @@ const varReferences = (
 
 	for (const property of PROPERTIES) {
 		let node: Element | null = element;
-		while (node && found[property] === null) {
+		let resolved = false;
+
+		while (node && !resolved) {
 			let winner: Candidate | undefined;
 
 			const inline = (node as HTMLElement).style?.getPropertyValue(property);
-			const inlineName = varNameIn(inline);
-			if (inlineName) {
+			if (inline) {
 				winner = {
-					name: inlineName,
+					name: varNameIn(inline),
 					specificity: Number.MAX_SAFE_INTEGER,
 					order: Number.MAX_SAFE_INTEGER,
 					important: (node as HTMLElement).style.getPropertyPriority(property) === 'important',
@@ -151,10 +157,10 @@ const varReferences = (
 					continue;
 				}
 				if (!matches) continue;
-				const name = varNameIn(rule.style.getPropertyValue(property));
-				if (!name) continue;
-				const candidate = {
-					name,
+				const value = rule.style.getPropertyValue(property);
+				if (!value) continue;
+				const candidate: Candidate = {
+					name: varNameIn(value),
 					specificity: specificityOf(rule.selectorText),
 					order,
 					important: rule.style.getPropertyPriority(property) === 'important',
@@ -162,7 +168,12 @@ const varReferences = (
 				if (beats(candidate, winner)) winner = candidate;
 			}
 
-			if (winner) found[property] = winner.name;
+			// Any declaration — literal or `var()` — settles this property and
+			// blocks the walk from crediting a farther ancestor.
+			if (winner) {
+				found[property] = winner.name;
+				resolved = true;
+			}
 			node = node.parentElement;
 		}
 	}
