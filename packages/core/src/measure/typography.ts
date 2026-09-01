@@ -63,7 +63,7 @@ const beats = (next: Candidate, current: Candidate | undefined): boolean => {
 	return next.order > current.order;
 };
 
-interface FlatRule {
+export interface FlatRule {
 	rule: CSSStyleRule;
 	order: number;
 }
@@ -77,7 +77,23 @@ interface FlatRule {
 const isSupportsRule = (rule: CSSRule): rule is CSSSupportsRule =>
 	typeof CSSSupportsRule !== 'undefined' && rule instanceof CSSSupportsRule;
 
-const flatten = (root: Document, view: Window): FlatRule[] => {
+/**
+ * Flattens every applicable style rule in the document, in cascade order.
+ *
+ * Walks every stylesheet and expands every `@media`/`@supports` block, which
+ * is the one expensive step `readTypography` needs. Reading a single element
+ * calls this once and discards the result, which is fine; a caller reading
+ * many elements in the same pass — an audit walking a whole page — should
+ * call this once and pass the same result into every `readTypography` call
+ * instead, or it repeats the full stylesheet walk per element.
+ *
+ * Deliberately returned to the caller rather than cached in here: the
+ * caller's own variable is the scope, so the snapshot's lifetime is exactly
+ * one pass and a stylesheet injected afterwards (dev-server HMR does this
+ * constantly) is picked up by the next pass rather than hidden behind a
+ * stale one.
+ */
+export const readStyleRules = (root: Document, view: Window): FlatRule[] => {
 	const flat: FlatRule[] = [];
 	let order = 0;
 
@@ -121,16 +137,11 @@ const flatten = (root: Document, view: Window): FlatRule[] => {
  * a `var()` one does, so the ancestor walk stops at the first ancestor that
  * declares the property at all, not the first that names a token.
  */
-const varReferences = (
-	element: Element,
-	root: Document,
-	view: Window,
-): Record<Property, string | null> => {
+const varReferences = (element: Element, rules: FlatRule[]): Record<Property, string | null> => {
 	const found = Object.fromEntries(PROPERTIES.map((property) => [property, null])) as Record<
 		Property,
 		string | null
 	>;
-	const rules = flatten(root, view);
 
 	for (const property of PROPERTIES) {
 		let node: Element | null = element;
@@ -192,13 +203,20 @@ const ownText = (element: Element): string => {
 	return text.length > MAX_SAMPLE ? `${text.slice(0, MAX_SAMPLE)}…` : text;
 };
 
+/**
+ * `rules` defaults to a fresh `readStyleRules` call, correct for reading one
+ * element on its own. A caller measuring many elements in the same pass
+ * should call `readStyleRules` once beforehand and pass the same result in
+ * every time, rather than pay for the stylesheet walk on each call.
+ */
 export const readTypography = (
 	element: Element,
 	index: TokenIndex,
 	view: Window = window,
+	rules: FlatRule[] = readStyleRules(element.ownerDocument, view),
 ): Typography => {
 	const style = view.getComputedStyle(element);
-	const references = varReferences(element, element.ownerDocument, view);
+	const references = varReferences(element, rules);
 
 	const read = (property: Property): TypographyValue => {
 		const value = style.getPropertyValue(property);

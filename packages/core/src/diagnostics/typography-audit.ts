@@ -1,6 +1,6 @@
 import { previewElement } from '../engine/preview.js';
 import { readTokens } from '../measure/tokens.js';
-import { readTypography } from '../measure/typography.js';
+import { readStyleRules, readTypography } from '../measure/typography.js';
 import type { DiagnosticTool, Finding } from './types.js';
 
 /** Two sizes this close are a mistake, not a step in a scale. */
@@ -15,19 +15,21 @@ export interface SizeClash {
 }
 
 /**
- * Distinct sizes that sit within `MAX_SIZE_CLASH` of a neighbour once sorted.
+ * Pairs of sizes that sit within `MAX_SIZE_CLASH` of a neighbour once sorted.
  *
- * Sorting and deduping first is what turns "every pair of nearby elements"
- * into "every pair of nearby values" — the same clash between two sizes used
- * by ten elements each is one finding, not a hundred.
+ * Sorting alone already turns "every pair of nearby elements" into "every
+ * pair of nearby values": equal sizes sort next to each other with a
+ * difference of zero, and the `difference > 0` guard skips those — so the
+ * same clash used by ten elements each still produces one finding, not a
+ * hundred, with no separate dedup step needed.
  */
 export const nearMissSizes = (sizes: number[]): SizeClash[] => {
-	const distinct = [...new Set(sizes)].sort((a, b) => a - b);
+	const sorted = [...sizes].sort((a, b) => a - b);
 	const found: SizeClash[] = [];
-	for (let index = 0; index < distinct.length - 1; index += 1) {
-		const difference = distinct[index + 1] - distinct[index];
+	for (let index = 0; index < sorted.length - 1; index += 1) {
+		const difference = sorted[index + 1] - sorted[index];
 		if (difference > 0 && difference <= MAX_SIZE_CLASH) {
-			found.push({ a: distinct[index], b: distinct[index + 1] });
+			found.push({ a: sorted[index], b: sorted[index + 1] });
 		}
 	}
 	return found;
@@ -65,6 +67,10 @@ export const createTypographyTool = ({
 	async start(emit) {
 		const scan = (): void => {
 			const index = readTokens(view.document);
+			// Flattened once per scan, not once per element: `readTypography` would
+			// otherwise re-walk every stylesheet for every texted element on the
+			// page, which on a real stylesheet is millions of selector matches.
+			const rules = readStyleRules(view.document, view);
 			const findings: Finding[] = [];
 			const sizes: number[] = [];
 			const families: string[] = [];
@@ -73,7 +79,7 @@ export const createTypographyTool = ({
 				if (excludeHost.contains(element)) continue;
 				if (!hasOwnText(element)) continue;
 
-				const type = readTypography(element, index, view);
+				const type = readTypography(element, index, view, rules);
 				const size = Number.parseFloat(type.fontSize.value);
 				if (Number.isFinite(size)) sizes.push(size);
 				families.push(primaryFamily(type.fontFamily.value));
