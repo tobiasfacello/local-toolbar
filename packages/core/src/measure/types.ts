@@ -26,3 +26,29 @@ export interface BoxModel {
 	content: Rect;
 	edges: { margin: EdgeSizes; border: EdgeSizes; padding: EdgeSizes };
 }
+
+export interface Gap {
+	axis: 'horizontal' | 'vertical';
+	value: number;
+	/** The two coordinates the gap spans, for drawing it. */
+	from: number;
+	to: number;
+	/** Where on the perpendicular axis the measuring line sits. */
+	at: number;
+}
+
+export type Edge = 'left' | 'right' | 'top' | 'bottom' | 'center-x' | 'center-y';
+
+export interface Alignment {
+	edge: Edge;
+	/** Zero when they line up exactly. Everything interesting is between 0 and the tolerance. */
+	offBy: number;
+}
+
+export interface Relation {
+	horizontal: Gap | null;
+	vertical: Gap | null;
+	/** They overlap on both axes: there is no gap to measure. */
+	overlapping: boolean;
+	alignments: Alignment[];
+}
