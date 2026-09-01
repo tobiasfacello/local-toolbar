@@ -249,6 +249,47 @@ describe('mountOverlay', () => {
 			expect(() => document.dispatchEvent(event)).not.toThrow();
 		}
 	});
+
+	it('toggles measure mode with M while the inspector is on', () => {
+		openShadow();
+		mount();
+		const host = document.querySelector('[data-local-toolbar]') as HTMLElement;
+		const shadow = host.shadowRoot as ShadowRoot;
+		const primary = shadow.querySelector('.lt-pill-primary') as HTMLElement;
+
+		press('a', { altKey: true });
+		press('m');
+		expect(primary.getAttribute('aria-label')).toBe('Salir del modo medición');
+
+		press('m');
+		expect(primary.getAttribute('aria-label')).not.toBe('Salir del modo medición');
+	});
+
+	it('yields M to typing, like the other bare-letter shortcuts', () => {
+		mount();
+		press('a', { altKey: true }); // the switch that owns 'm' is gated on this
+		const input = document.createElement('input');
+		document.body.append(input);
+		const event = new KeyboardEvent('keydown', {
+			key: 'm',
+			bubbles: true,
+			cancelable: true,
+		});
+		input.dispatchEvent(event);
+		expect(event.defaultPrevented).toBe(false);
+	});
+
+	it('never throws from the Alt-tracking listeners, blur included', () => {
+		// A keyup that fires while the window is unfocused never arrives — the
+		// regression this guards is a stuck comparison, not a crash, but a
+		// listener that throws would be worse and this is the cheap half to check.
+		mount();
+		expect(() => {
+			document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Alt' }));
+			window.dispatchEvent(new Event('blur'));
+			document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Alt' }));
+		}).not.toThrow();
+	});
 });
 
 describe('the command palette', () => {

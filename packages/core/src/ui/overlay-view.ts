@@ -1,6 +1,9 @@
 import { createEffect, onCleanup } from 'solid-js';
+import { readBoxModel } from '../measure/box-model.js';
+import { relate } from '../measure/distance.js';
 import type { Store } from '../store.js';
 import { drawHighlight } from './draw.js';
+import { drawBoxModel, drawGap } from './measure-view.js';
 
 export interface OverlayHandlers {
 	onCopy: () => void;
@@ -84,7 +87,21 @@ export const createOverlayView = (
 		}
 		const hovered = store.hovered();
 		if (hovered?.isConnected) {
+			// Bands before the ring: the box model is a translucent fill meant to
+			// sit under the crisp selection outline, not compete with it.
+			if (store.measuring()) drawBoxModel(ctx, readBoxModel(hovered));
 			drawHighlight(ctx, hovered.getBoundingClientRect(), parseRadius(hovered));
+		}
+
+		// The first pick, not every one of them: a multi-selection would draw a
+		// gap to each entry at once, and there is no single answer to "how far is
+		// my selection from the hover" once there is more than one of them.
+		const anchor = store.selection()[0]?.element ?? null;
+		const compared = store.comparing();
+		if (anchor?.isConnected && compared?.isConnected && anchor !== compared) {
+			const relation = relate(anchor.getBoundingClientRect(), compared.getBoundingClientRect());
+			if (relation.horizontal) drawGap(ctx, relation.horizontal);
+			if (relation.vertical) drawGap(ctx, relation.vertical);
 		}
 	};
 
@@ -94,6 +111,8 @@ export const createOverlayView = (
 		store.hovered();
 		store.selection();
 		store.active();
+		store.measuring();
+		store.comparing();
 		schedulePaint();
 	});
 

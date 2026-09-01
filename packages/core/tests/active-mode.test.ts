@@ -12,6 +12,7 @@ const IDLE: ModeSnapshot = {
 	frozen: false,
 	selectionCount: 0,
 	inspectorActive: false,
+	measuring: false,
 };
 
 describe('activeMode', () => {
@@ -23,8 +24,22 @@ describe('activeMode', () => {
 		expect(activeMode({ ...IDLE, commentMode: 'pointing' })).toBe('commenting');
 		expect(activeMode({ ...IDLE, inspectorActive: true, frozen: true })).toBe('freeze');
 		expect(activeMode({ ...IDLE, inspectorActive: true, selectionCount: 2 })).toBe('selecting');
+		expect(activeMode({ ...IDLE, inspectorActive: true, measuring: true })).toBe('measuring');
 		expect(activeMode({ ...IDLE, inspectorActive: true })).toBe('inspecting');
 		expect(activeMode({ ...IDLE, panel: 'open-graph' })).toBe('open-graph');
+	});
+
+	it('reports measuring above inspecting', () => {
+		expect(
+			activeMode({
+				commentMode: 'off',
+				panel: 'none',
+				frozen: false,
+				selectionCount: 0,
+				inspectorActive: true,
+				measuring: true,
+			}),
+		).toBe('measuring');
 	});
 
 	it('treats every comment mode past off as commenting', () => {
@@ -42,12 +57,24 @@ describe('activeMode', () => {
 			frozen: true,
 			selectionCount: 3,
 			inspectorActive: true,
+			measuring: true,
 		};
 		expect(activeMode(everything)).toBe('commenting');
 		expect(activeMode({ ...everything, commentMode: 'off' })).toBe('freeze');
 		expect(activeMode({ ...everything, commentMode: 'off', frozen: false })).toBe('selecting');
+		// Measuring outranks a plain inspector even with nothing selected — it is
+		// the selection count, not measuring, that drops out at this step.
 		expect(
 			activeMode({ ...everything, commentMode: 'off', frozen: false, selectionCount: 0 }),
+		).toBe('measuring');
+		expect(
+			activeMode({
+				...everything,
+				commentMode: 'off',
+				frozen: false,
+				selectionCount: 0,
+				measuring: false,
+			}),
 		).toBe('inspecting');
 	});
 });
@@ -58,6 +85,7 @@ describe('the presentation tables', () => {
 			'commenting',
 			'freeze',
 			'selecting',
+			'measuring',
 			'inspecting',
 			'open-graph',
 			'idle',

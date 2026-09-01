@@ -112,6 +112,8 @@ export const SHORTCUTS: Array<{ keys: string; action: string }> = [
 	{ keys: 'Shift + click', action: 'Agregar o quitar de la multi-selección' },
 	{ keys: 'Click', action: 'Abrir en el editor' },
 	{ keys: 'F', action: 'Alternar freeze' },
+	{ keys: 'M', action: 'Alternar el modo medición' },
+	{ keys: 'Alt (sostenido)', action: 'Mostrar la distancia entre la selección y el hover' },
 	{ keys: 'A', action: 'Correr el audit de accesibilidad' },
 	{ keys: '⌘⇧C', action: 'Copiar los hallazgos' },
 	{ keys: 'C', action: 'Modo comentario' },

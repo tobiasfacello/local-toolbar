@@ -12,6 +12,8 @@ const stubDeps = (overrides: Partial<CommandDeps> = {}): CommandDeps => ({
 	toggleInspector: vi.fn(),
 	inspectorActive: () => false,
 	toggleFreeze: vi.fn(),
+	toggleMeasure: () => {},
+	measuring: () => false,
 	toggleComments: vi.fn(),
 	openCommentCount: () => 0,
 	runAudit: vi.fn(),
@@ -137,5 +139,31 @@ describe('createCommands', () => {
 		const quick = commands.filter((c) => c.quick);
 		expect(quick.length).toBeGreaterThan(0);
 		expect(quick.length).toBeLessThan(commands.length);
+	});
+
+	it('offers the measure command in the medición section', () => {
+		const commands = createCommands(stubDeps());
+		const measure = commands.find((command) => command.id === 'measure');
+
+		expect(measure?.section).toBe('medición');
+		expect(measure?.shortcut).toBe('M');
+	});
+
+	it('disables measuring until the inspector is on, like freeze', () => {
+		const command = createCommands(stubDeps()).find((c) => c.id === 'measure');
+		expect(command?.enabled()).toBe(false);
+		expect(command?.disabledReason).toBeTruthy();
+	});
+
+	it('enables measuring once the inspector is active', () => {
+		const deps = stubDeps({ inspectorActive: () => true });
+		expect(createCommands(deps).find((c) => c.id === 'measure')?.enabled()).toBe(true);
+	});
+
+	it('runs toggleMeasure for the measure command', () => {
+		const toggleMeasure = vi.fn();
+		const deps = stubDeps({ toggleMeasure });
+		createCommands(deps).find((c) => c.id === 'measure')?.run();
+		expect(toggleMeasure).toHaveBeenCalledTimes(1);
 	});
 });

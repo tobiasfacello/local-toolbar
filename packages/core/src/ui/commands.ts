@@ -1,9 +1,10 @@
 import type { IconName } from './icons.js';
 
-export type CommandSection = 'inspección' | 'colaboración' | 'diagnóstico' | 'toolbar';
+export type CommandSection = 'inspección' | 'medición' | 'colaboración' | 'diagnóstico' | 'toolbar';
 
 export const SECTIONS: readonly CommandSection[] = [
 	'inspección',
+	'medición',
 	'colaboración',
 	'diagnóstico',
 	'toolbar',
@@ -38,6 +39,8 @@ export interface CommandDeps {
 	toggleInspector: () => void;
 	inspectorActive: () => boolean;
 	toggleFreeze: () => void;
+	toggleMeasure: () => void;
+	measuring: () => boolean;
 	toggleComments: () => void;
 	openCommentCount: () => number;
 	runAudit: () => void;
@@ -166,6 +169,20 @@ export const createCommands = (deps: CommandDeps): Command[] => [
 		enabled: () => deps.selectionCount() > 0,
 		disabledReason: 'No hay nada seleccionado',
 		run: deps.clearSelection,
+	},
+	{
+		id: 'measure',
+		title: 'Medir',
+		aliases: ['medición', 'distancia', 'box model', 'gap', 'regla'],
+		section: 'medición',
+		icon: 'ruler',
+		shortcut: 'M',
+		quick: true,
+		// Same reasoning as freeze: without a hovered element there is nothing to
+		// draw the box model over, and hover only tracks while the inspector is on.
+		enabled: deps.inspectorActive,
+		disabledReason: 'Necesita el inspector encendido',
+		run: deps.toggleMeasure,
 	},
 	{
 		id: 'comment',

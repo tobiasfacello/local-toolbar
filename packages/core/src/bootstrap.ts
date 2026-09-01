@@ -201,9 +201,18 @@ const mountUi = (options: MountOptions): (() => void) => {
 	};
 	const resolver = createContextResolver(resolverDeps);
 
+	// Plain variable, not a signal: only `focus` reads it, on every hover
+	// change, to decide whether that change should also update what Alt is
+	// comparing against. Nothing needs to react to this flag changing on its own.
+	let altHeld = false;
+
 	const focus = (element: Element | null): void => {
 		store.setHovered(element);
 		store.setContext(null);
+		// Keeps the comparison live while Alt stays down, the same way `hovered`
+		// itself tracks the pointer — without this, moving the mouse mid-hold
+		// would leave the overlay measuring against wherever the cursor started.
+		if (altHeld) store.setComparing(element);
 		if (!element) return;
 		void resolver.resolve(element).then((context) => {
 			// A null result means a newer resolution superseded this one.
@@ -368,15 +377,15 @@ const mountUi = (options: MountOptions): (() => void) => {
 	};
 
 	/**
-	 * The four actions bound to more than one control surface.
+	 * The five actions bound to more than one control surface.
 	 *
 	 * A keyboard shortcut, the pill's primary button and a palette row all have
-	 * to agree on what "toggle the inspector" (or freeze, or comments, or copy
-	 * the context) means. Each used to carry its own copy of the logic, and
-	 * that is exactly how Task 7's `typing()` guard ended up on some copies and
-	 * not others — three places to keep in sync by hand, and nothing enforcing
-	 * it. One implementation, called from all three, makes that drift
-	 * structurally impossible instead of merely reviewed-for.
+	 * to agree on what "toggle the inspector" (or freeze, or measuring, or
+	 * comments, or copy the context) means. Each used to carry its own copy of
+	 * the logic, and that is exactly how Task 7's `typing()` guard ended up on
+	 * some copies and not others — three places to keep in sync by hand, and
+	 * nothing enforcing it. One implementation, called from all three, makes
+	 * that drift structurally impossible instead of merely reviewed-for.
 	 *
 	 * The "turn off" branches called from `onPrimary` below rely on `mode()`'s
 	 * priority order to know their state going in — e.g. `mode() === 'inspecting'`
@@ -400,6 +409,9 @@ const mountUi = (options: MountOptions): (() => void) => {
 			if (next) freeze.engage();
 			else freeze.release();
 		},
+		toggleMeasure: (): void => {
+			store.setMeasuring(!store.measuring());
+		},
 		toggleComments: (): void => {
 			if (session.mode() === 'off') {
 				if (settings.hidden()) settings.setHidden(false);
@@ -421,6 +433,8 @@ const mountUi = (options: MountOptions): (() => void) => {
 		toggleInspector: actions.toggleInspector,
 		inspectorActive: store.active,
 		toggleFreeze: actions.toggleFreeze,
+		toggleMeasure: actions.toggleMeasure,
+		measuring: store.measuring,
 		toggleComments: actions.toggleComments,
 		openCommentCount: () => comments.visible().length,
 		runAudit: () => void runAudit(),
@@ -457,6 +471,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 			frozen: store.frozen(),
 			selectionCount: store.selection().length,
 			inspectorActive: store.active(),
+			measuring: store.measuring(),
 		});
 
 	/**
@@ -479,6 +494,9 @@ const mountUi = (options: MountOptions): (() => void) => {
 				return;
 			case 'selecting':
 				store.clearSelection();
+				return;
+			case 'measuring':
+				actions.toggleMeasure();
 				return;
 			case 'inspecting':
 				actions.toggleInspector();
@@ -651,6 +669,12 @@ const mountUi = (options: MountOptions): (() => void) => {
 				actions.toggleFreeze();
 				return;
 			}
+			case 'm':
+			case 'M': {
+				event.preventDefault();
+				actions.toggleMeasure();
+				return;
+			}
 			default:
 				break;
 		}
@@ -697,8 +721,36 @@ const mountUi = (options: MountOptions): (() => void) => {
 		if (context.source) void openInEditor(context.source);
 	});
 
+	/**
+	 * Alt held shows the distance from the selection to the hover; released
+	 * clears it. A separate pair of listeners rather than folding into
+	 * `onKeyDown`: that handler only ever sees `keydown`, and Alt needs the
+	 * matching `keyup` to know when to let go.
+	 */
+	const onAltKeyDown = guard((event: KeyboardEvent) => {
+		if (event.key !== 'Alt' || altHeld) return;
+		altHeld = true;
+		store.setComparing(store.hovered());
+	});
+
+	const clearComparing = guard(() => {
+		altHeld = false;
+		store.setComparing(null);
+	});
+
+	const onAltKeyUp = guard((event: KeyboardEvent) => {
+		if (event.key !== 'Alt') return;
+		clearComparing();
+	});
+
 	document.addEventListener('pointermove', onPointerMove, { passive: true });
 	document.addEventListener('keydown', onKeyDown, { capture: true });
+	document.addEventListener('keydown', onAltKeyDown);
+	document.addEventListener('keyup', onAltKeyUp);
+	// A keyup that happens while the window is unfocused never arrives — Alt-tab
+	// away, or a devtools panel stealing focus, while the key is still down —
+	// and without this the overlay is stuck showing a distance forever.
+	window.addEventListener('blur', clearComparing);
 	document.addEventListener('click', onClick, { capture: true });
 
 	let disposeView = () => {};
@@ -779,6 +831,9 @@ const mountUi = (options: MountOptions): (() => void) => {
 		transport.stop();
 		document.removeEventListener('pointermove', onPointerMove);
 		document.removeEventListener('keydown', onKeyDown, { capture: true });
+		document.removeEventListener('keydown', onAltKeyDown);
+		document.removeEventListener('keyup', onAltKeyUp);
+		window.removeEventListener('blur', clearComparing);
 		document.removeEventListener('click', onClick, { capture: true });
 		resolver.cancel();
 		freeze.release();

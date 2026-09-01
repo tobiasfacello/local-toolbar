@@ -7,6 +7,7 @@ export type ActiveMode =
 	| 'commenting'
 	| 'freeze'
 	| 'selecting'
+	| 'measuring'
 	| 'inspecting'
 	| 'open-graph'
 	| 'idle';
@@ -17,6 +18,7 @@ export interface ModeSnapshot {
 	frozen: boolean;
 	selectionCount: number;
 	inspectorActive: boolean;
+	measuring: boolean;
 }
 
 /**
@@ -25,13 +27,17 @@ export interface ModeSnapshot {
  * Ordered by how much each one takes over the page, because the button's job is
  * to offer a way out of whatever is interfering most. Commenting owns the
  * clicks; freeze stops the page's events entirely; a selection holds picks that
- * would be lost; the inspector is merely on; a panel is just something Escape
- * already closes.
+ * would be lost; measuring paints its own bands and gap labels over the page —
+ * more of a takeover than the plain highlight the inspector already draws, but
+ * nothing is lost by turning it off, so it ranks under a held selection; the
+ * inspector on its own is merely on; a panel is just something Escape already
+ * closes.
  */
 export const activeMode = (snapshot: ModeSnapshot): ActiveMode => {
 	if (snapshot.commentMode !== 'off') return 'commenting';
 	if (snapshot.frozen) return 'freeze';
 	if (snapshot.selectionCount > 0) return 'selecting';
+	if (snapshot.measuring) return 'measuring';
 	if (snapshot.inspectorActive) return 'inspecting';
 	if (snapshot.panel === 'open-graph') return 'open-graph';
 	return 'idle';
@@ -41,6 +47,7 @@ export const MODE_ICON: Record<ActiveMode, IconName> = {
 	commenting: 'comment',
 	freeze: 'snowflake',
 	selecting: 'layers',
+	measuring: 'ruler',
 	inspecting: 'crosshair',
 	'open-graph': 'image',
 	// Idle shows what clicking would start, which is the common case.
@@ -52,6 +59,7 @@ export const MODE_LABEL: Record<ActiveMode, string> = {
 	commenting: 'Salir del modo comentario',
 	freeze: 'Descongelar la página',
 	selecting: 'Limpiar la selección',
+	measuring: 'Salir del modo medición',
 	inspecting: 'Apagar el inspector',
 	'open-graph': 'Cerrar Open Graph',
 	idle: 'Comentar',

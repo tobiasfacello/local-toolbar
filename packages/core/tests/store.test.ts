@@ -61,4 +61,39 @@ describe('createStore', () => {
 			dispose();
 		});
 	});
+
+	it('starts with measuring off and nothing under comparison', () => {
+		createRoot((dispose) => {
+			const store = createStore();
+			expect(store.measuring()).toBe(false);
+			expect(store.comparing()).toBe(null);
+			dispose();
+		});
+	});
+
+	it('turning the inspector off also leaves measure mode', () => {
+		createRoot((dispose) => {
+			const store = createStore();
+			store.setActive(true);
+			store.setMeasuring(true);
+
+			store.setActive(false);
+
+			expect(store.measuring()).toBe(false);
+			dispose();
+		});
+	});
+
+	it('turning the inspector off also drops the Alt comparison target', () => {
+		createRoot((dispose) => {
+			const store = createStore();
+			store.setActive(true);
+			store.setComparing(document.createElement('div'));
+
+			store.setActive(false);
+
+			expect(store.comparing()).toBe(null);
+			dispose();
+		});
+	});
 });

@@ -11,6 +11,11 @@ export const createStore = () => {
 	const [context, setContext] = createSignal<ResolvedContext | null>(null);
 	const [selection, setSelection] = createSignal<ResolvedContext[]>([]);
 	const [frozen, setFrozen] = createSignal(false);
+	const [measuring, setMeasuring] = createSignal(false);
+	// The element Alt is measuring against — null whenever Alt is not held, so
+	// the overlay can tell "no comparison" apart from "comparing against the
+	// hovered element itself".
+	const [comparing, setComparing] = createSignal<Element | null>(null);
 
 	const clearSelection = () => setSelection([]);
 
@@ -34,6 +39,8 @@ export const createStore = () => {
 			setContext(null);
 			clearSelection();
 			setFrozen(false);
+			setMeasuring(false);
+			setComparing(null);
 		}
 	};
 
@@ -49,6 +56,10 @@ export const createStore = () => {
 		clearSelection,
 		frozen,
 		setFrozen,
+		measuring,
+		setMeasuring,
+		comparing,
+		setComparing,
 	};
 };
 
