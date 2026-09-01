@@ -1,0 +1,213 @@
+import { tokenFor, type TokenIndex } from './tokens.js';
+
+export interface TypographyValue {
+	value: string;
+	/** The token the CSS reached this value through, when it used `var()`. */
+	via: string | null;
+	/** A token holding this exact value that the CSS did not use. */
+	matches: string | null;
+}
+
+export interface Typography {
+	fontFamily: TypographyValue;
+	fontSize: TypographyValue;
+	fontWeight: TypographyValue;
+	lineHeight: TypographyValue;
+	letterSpacing: TypographyValue;
+	/** The element's own text, for recognising it in a list. */
+	sample: string;
+}
+
+const PROPERTIES = [
+	'font-family',
+	'font-size',
+	'font-weight',
+	'line-height',
+	'letter-spacing',
+] as const;
+
+type Property = (typeof PROPERTIES)[number];
+
+const MAX_SAMPLE = 40;
+
+interface Candidate {
+	name: string;
+	specificity: number;
+	order: number;
+	important: boolean;
+}
+
+/**
+ * Approximates selector specificity.
+ *
+ * Deliberately rough: it decides which of two rules named the token, and the
+ * cases where an approximation loses are cases where both rules set the same
+ * value anyway. A correct implementation would need a selector parser, which is
+ * a dependency this file does not justify.
+ */
+const specificityOf = (selector: string): number => {
+	const ids = (selector.match(/#[\w-]+/g) ?? []).length;
+	const classes = (selector.match(/\.[\w-]+|\[[^\]]+\]|:[\w-]+/g) ?? []).length;
+	const elements = (selector.match(/(?:^|[ >+~])([a-zA-Z][\w-]*)/g) ?? []).length;
+	return ids * 10000 + classes * 100 + elements;
+};
+
+const varNameIn = (value: string | null | undefined): string | null =>
+	value ? (/var\(\s*(--[a-zA-Z0-9_-]+)/.exec(value)?.[1] ?? null) : null;
+
+const beats = (next: Candidate, current: Candidate | undefined): boolean => {
+	if (!current) return true;
+	if (next.important !== current.important) return next.important;
+	if (next.specificity !== current.specificity) return next.specificity > current.specificity;
+	return next.order > current.order;
+};
+
+interface FlatRule {
+	rule: CSSStyleRule;
+	order: number;
+}
+
+/**
+ * jsdom does not define `CSSSupportsRule` as a global at all (unlike
+ * `CSSMediaRule`), so a bare `instanceof CSSSupportsRule` throws a
+ * ReferenceError there for every rule, not just `@supports` ones. Real
+ * browsers always define the global, so this guard is a no-op in Chrome.
+ */
+const isSupportsRule = (rule: CSSRule): rule is CSSSupportsRule =>
+	typeof CSSSupportsRule !== 'undefined' && rule instanceof CSSSupportsRule;
+
+const flatten = (root: Document, view: Window): FlatRule[] => {
+	const flat: FlatRule[] = [];
+	let order = 0;
+
+	const visit = (rules: CSSRuleList, applies: boolean): void => {
+		for (const rule of Array.from(rules)) {
+			const current = order++;
+			if (rule instanceof CSSMediaRule) {
+				let matches = applies;
+				try {
+					matches = applies && view.matchMedia(rule.media.mediaText).matches;
+				} catch {
+					matches = false;
+				}
+				visit(rule.cssRules, matches);
+			} else if (isSupportsRule(rule)) {
+				visit(rule.cssRules, applies);
+			} else if (rule instanceof CSSStyleRule && applies) {
+				flat.push({ rule, order: current });
+			}
+		}
+	};
+
+	for (const sheet of Array.from(root.styleSheets)) {
+		try {
+			visit(sheet.cssRules, true);
+		} catch {
+			// Cross-origin, same as in tokens.ts.
+		}
+	}
+	return flat;
+};
+
+/**
+ * Which token each property reached its value through.
+ *
+ * Walks up from the element because typography inherits: a `<span>` inside a
+ * styled `<div>` has no rule of its own, and answering "no token" there would
+ * be wrong in the most common case there is.
+ */
+const varReferences = (
+	element: Element,
+	root: Document,
+	view: Window,
+): Record<Property, string | null> => {
+	const found = Object.fromEntries(PROPERTIES.map((property) => [property, null])) as Record<
+		Property,
+		string | null
+	>;
+	const rules = flatten(root, view);
+
+	for (const property of PROPERTIES) {
+		let node: Element | null = element;
+		while (node && found[property] === null) {
+			let winner: Candidate | undefined;
+
+			const inline = (node as HTMLElement).style?.getPropertyValue(property);
+			const inlineName = varNameIn(inline);
+			if (inlineName) {
+				winner = {
+					name: inlineName,
+					specificity: Number.MAX_SAFE_INTEGER,
+					order: Number.MAX_SAFE_INTEGER,
+					important: (node as HTMLElement).style.getPropertyPriority(property) === 'important',
+				};
+			}
+
+			for (const { rule, order } of rules) {
+				let matches = false;
+				try {
+					matches = node.matches(rule.selectorText);
+				} catch {
+					continue;
+				}
+				if (!matches) continue;
+				const name = varNameIn(rule.style.getPropertyValue(property));
+				if (!name) continue;
+				const candidate = {
+					name,
+					specificity: specificityOf(rule.selectorText),
+					order,
+					important: rule.style.getPropertyPriority(property) === 'important',
+				};
+				if (beats(candidate, winner)) winner = candidate;
+			}
+
+			if (winner) found[property] = winner.name;
+			node = node.parentElement;
+		}
+	}
+
+	return found;
+};
+
+/** The element's own text, excluding what its children contribute. */
+const ownText = (element: Element): string => {
+	const text = Array.from(element.childNodes)
+		.filter((node) => node.nodeType === Node.TEXT_NODE)
+		.map((node) => node.nodeValue?.trim() ?? '')
+		.filter(Boolean)
+		.join(' ')
+		.replace(/\s+/g, ' ');
+	return text.length > MAX_SAMPLE ? `${text.slice(0, MAX_SAMPLE)}…` : text;
+};
+
+export const readTypography = (
+	element: Element,
+	index: TokenIndex,
+	view: Window = window,
+): Typography => {
+	const style = view.getComputedStyle(element);
+	const references = varReferences(element, element.ownerDocument, view);
+
+	const read = (property: Property): TypographyValue => {
+		const value = style.getPropertyValue(property);
+		const via = references[property];
+		return {
+			value,
+			via,
+			// Only worth naming when the CSS did not already reach it through a
+			// token: that is the whole finding — the value exists in the system and
+			// somebody typed it by hand anyway.
+			matches: via === null ? tokenFor(index, value) : null,
+		};
+	};
+
+	return {
+		fontFamily: read('font-family'),
+		fontSize: read('font-size'),
+		fontWeight: read('font-weight'),
+		lineHeight: read('line-height'),
+		letterSpacing: read('letter-spacing'),
+		sample: ownText(element),
+	};
+};
