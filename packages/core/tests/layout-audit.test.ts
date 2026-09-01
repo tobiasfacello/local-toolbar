@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { inconsistentGaps, nearMissAlignments, offScaleValues } from '../src/diagnostics/layout.js';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { createLayoutTool, inconsistentGaps, nearMissAlignments, offScaleValues } from '../src/diagnostics/layout.js';
+import type { Finding } from '../src/diagnostics/types.js';
 import type { Rect } from '../src/measure/types.js';
 
 const rect = (left: number, top: number, width = 100, height = 40): Rect => ({
@@ -28,6 +29,34 @@ describe('nearMissAlignments', () => {
 	it('ignores a sub-pixel difference, which is a rounding artefact', () => {
 		expect(nearMissAlignments([rect(0, 0), rect(0.3, 60)])).toEqual([]);
 	});
+
+	it('reports both axes when a pair near-misses on each independently', () => {
+		// Different-sized elements sharing a row origin (left, offBy 2) plus an
+		// unrelated vertical margin bug (top, offBy 3) — two real problems, not
+		// one restated twice, and collapsing to a single axis group would lose
+		// whichever one `relate` lists second.
+		const found = nearMissAlignments([rect(0, 0, 100, 40), rect(2, 3, 300, 90)]);
+
+		expect(found).toHaveLength(2);
+		expect(found).toContainEqual({ edge: 'left', offBy: 2, indexA: 0, indexB: 1 });
+		expect(found).toContainEqual({ edge: 'top', offBy: 3, indexA: 0, indexB: 1 });
+	});
+
+	it('reports nothing just below MIN_OFFSET and one finding right at it', () => {
+		expect(nearMissAlignments([rect(0, 0), rect(0.49, 60)])).toEqual([]);
+
+		const atThreshold = nearMissAlignments([rect(0, 0), rect(0.5, 60)]);
+		expect(atThreshold).toHaveLength(1);
+		expect(atThreshold[0]).toMatchObject({ edge: 'left', offBy: 0.5 });
+	});
+
+	it('reports a finding right at MAX_OFFSET and nothing just past it', () => {
+		const atThreshold = nearMissAlignments([rect(0, 0), rect(4, 60)]);
+		expect(atThreshold).toHaveLength(1);
+		expect(atThreshold[0]).toMatchObject({ edge: 'left', offBy: 4 });
+
+		expect(nearMissAlignments([rect(0, 0), rect(4.01, 60)])).toEqual([]);
+	});
 });
 
 describe('inconsistentGaps', () => {
@@ -50,6 +79,24 @@ describe('inconsistentGaps', () => {
 
 	it('needs three children before a gap has neighbours to disagree with', () => {
 		expect(inconsistentGaps([rect(0, 0), rect(0, 64)])).toEqual([]);
+	});
+
+	it('reports an outlier just under MAX_GAP_DIFFERENCE', () => {
+		// Gaps of 24, 24, 31: the mode (24) has frequency 2, so the short-circuit
+		// on a single-occurrence mode never triggers, and the outlier's
+		// difference from it (7) is what actually reaches the ceiling check.
+		const found = inconsistentGaps([rect(0, 0), rect(0, 64), rect(0, 128), rect(0, 199)]);
+
+		expect(found).toHaveLength(1);
+		expect(found[0]).toMatchObject({ axis: 'vertical', value: 31, expected: 24 });
+	});
+
+	it('says nothing about an outlier right at MAX_GAP_DIFFERENCE', () => {
+		// Same run, but the last gap is 32: a difference of 8 from the mode,
+		// exactly the ceiling, which the auditor treats as a decision, not a typo.
+		const found = inconsistentGaps([rect(0, 0), rect(0, 64), rect(0, 128), rect(0, 200)]);
+
+		expect(found).toEqual([]);
 	});
 });
 
@@ -74,5 +121,86 @@ describe('offScaleValues', () => {
 		const empty = { byName: new Map(), byValue: new Map() };
 
 		expect(offScaleValues({ top: 22, right: 0, bottom: 0, left: 0 }, 'padding', empty)).toEqual([]);
+	});
+});
+
+const styleSheet = (css: string): void => {
+	const style = document.createElement('style');
+	style.textContent = css;
+	document.head.append(style);
+};
+
+/** jsdom computes no layout, so every element's rect is stubbed directly. */
+const stubRect = (element: HTMLElement, box: { left: number; top: number; width: number; height: number }): void => {
+	element.getBoundingClientRect = () =>
+		({
+			left: box.left,
+			top: box.top,
+			width: box.width,
+			height: box.height,
+			right: box.left + box.width,
+			bottom: box.top + box.height,
+			x: box.left,
+			y: box.top,
+		}) as DOMRect;
+};
+
+describe('createLayoutTool', () => {
+	beforeEach(() => {
+		document.head.replaceChildren();
+		document.body.replaceChildren();
+	});
+
+	it('gives distinct ids to two identical near-miss pairs in one container', async () => {
+		// Four structurally identical tiles (same tag, same class, no text) —
+		// previewElement returns the same string for all of them, so an id built
+		// from content alone cannot tell pair (0,1) apart from pair (2,3).
+		const container = document.createElement('div');
+		container.className = 'row';
+		const tiles = [0, 1, 2, 3].map(() => {
+			const tile = document.createElement('div');
+			tile.className = 'tile';
+			return tile;
+		});
+		stubRect(tiles[0], { left: 0, top: 0, width: 50, height: 50 });
+		stubRect(tiles[1], { left: 3, top: 60, width: 50, height: 50 });
+		stubRect(tiles[2], { left: 200, top: 0, width: 50, height: 50 });
+		stubRect(tiles[3], { left: 203, top: 60, width: 50, height: 50 });
+		container.append(...tiles);
+		document.body.append(container);
+
+		const excludeHost = document.createElement('div');
+		const emitted: Finding[] = [];
+		await createLayoutTool({ excludeHost }).start((batch) => emitted.push(...batch));
+
+		const aligns = emitted.filter((finding) => finding.id.startsWith('layout:align:'));
+		expect(aligns).toHaveLength(2);
+		expect(aligns[0].id).not.toBe(aligns[1].id);
+	});
+
+	it('gives distinct ids to off-scale findings on identical siblings', async () => {
+		// Two structurally identical thumbnails, same content-derived preview —
+		// the collision the review named directly ("six identical <div
+		// class=\"thumb\">... in a grid").
+		styleSheet(':root { --space-3: 24px; }');
+
+		const container = document.createElement('div');
+		const thumbs = [0, 200].map((left) => {
+			const thumb = document.createElement('div');
+			thumb.className = 'thumb';
+			thumb.style.paddingTop = '22px';
+			stubRect(thumb, { left, top: 0, width: 50, height: 20 });
+			return thumb;
+		});
+		container.append(...thumbs);
+		document.body.append(container);
+
+		const excludeHost = document.createElement('div');
+		const emitted: Finding[] = [];
+		await createLayoutTool({ excludeHost }).start((batch) => emitted.push(...batch));
+
+		const scales = emitted.filter((finding) => finding.id.startsWith('layout:scale:'));
+		expect(scales).toHaveLength(2);
+		expect(scales[0].id).not.toBe(scales[1].id);
 	});
 });

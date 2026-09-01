@@ -32,23 +32,35 @@ export interface NearMiss {
 	indexB: number;
 }
 
+/** The edges `relate` reports on the axis a horizontal shift moves. */
+const HORIZONTAL_EDGES = new Set(['left', 'right', 'center-x']);
+
+/** The edges `relate` reports on the axis a vertical shift moves. */
+const VERTICAL_EDGES = new Set(['top', 'bottom', 'center-y']);
+
 /**
- * One finding per pair, not one per coincidentally matching edge.
+ * At most one horizontal and one vertical finding per pair.
  *
  * Two same-sized siblings shifted a few pixels near-miss on left, right and
- * center-x all at once — that is one problem, not three, and reporting every
- * edge would triple the noise for a single typo. `relate` yields edges in a
- * fixed order (left before right before center, top before bottom before
- * center), so the first match is a stable, deterministic pick.
+ * center-x all at once — that is one problem restated three times, not three,
+ * so only the first match within each axis group survives (`relate` yields
+ * edges in a fixed order within a group, making the pick deterministic). But
+ * the two groups are independent: a pair can share a row origin (left) while
+ * also carrying an unrelated vertical margin bug (top), two real problems
+ * that happen to fall on the same pair — collapsing across groups, not just
+ * within one, would silently drop whichever axis `relate` lists second.
  */
 export const nearMissAlignments = (rects: Rect[]): NearMiss[] => {
 	const found: NearMiss[] = [];
 	for (let a = 0; a < rects.length; a += 1) {
 		for (let b = a + 1; b < rects.length; b += 1) {
-			const primary = relate(rects[a], rects[b], MAX_OFFSET).alignments.find(
+			const alignments = relate(rects[a], rects[b], MAX_OFFSET).alignments.filter(
 				(alignment) => alignment.offBy >= MIN_OFFSET,
 			);
-			if (primary) found.push({ edge: primary.edge, offBy: primary.offBy, indexA: a, indexB: b });
+			for (const group of [HORIZONTAL_EDGES, VERTICAL_EDGES]) {
+				const primary = alignments.find((alignment) => group.has(alignment.edge));
+				if (primary) found.push({ edge: primary.edge, offBy: primary.offBy, indexA: a, indexB: b });
+			}
 		}
 	}
 	return found;
@@ -166,7 +178,7 @@ export const createLayoutTool = ({ excludeHost, view = window }: LayoutOptions):
 				for (const miss of nearMissAlignments(rects)) {
 					const element = children[miss.indexB];
 					findings.push({
-						id: `layout:align:${miss.edge}:${previewElement(children[miss.indexA])}:${previewElement(element)}`,
+						id: `layout:align:${miss.edge}:${previewElement(container)}:${miss.indexA}:${miss.indexB}`,
 						kind: 'layout',
 						title: `Alineación por ${miss.offBy}px`,
 						detail:
@@ -202,14 +214,14 @@ export const createLayoutTool = ({ excludeHost, view = window }: LayoutOptions):
 					}
 				}
 
-				for (const child of children) {
+				for (const [childIndex, child] of children.entries()) {
 					const box = readBoxModel(child, view);
 					for (const off of [
 						...offScaleValues(box.edges.padding, 'padding', index),
 						...offScaleValues(box.edges.margin, 'margin', index),
 					]) {
 						findings.push({
-							id: `layout:scale:${off.property}:${off.side}:${previewElement(child)}`,
+							id: `layout:scale:${off.property}:${off.side}:${previewElement(container)}:${childIndex}`,
 							kind: 'layout',
 							title: `${off.property}-${off.side}: ${off.value} fuera de la escala`,
 							detail: `${off.value} no corresponde a ningún token declarado en la página.`,
