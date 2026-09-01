@@ -38,13 +38,16 @@ import {
 import { guard } from './guard.js';
 import { readBoxModel } from './measure/box-model.js';
 import { sampleColor } from './measure/color.js';
+import { snapPosition, type Orientation } from './measure/guides.js';
 import { readTokens } from './measure/tokens.js';
+import type { Rect } from './measure/types.js';
 import { readTypography } from './measure/typography.js';
 import { createSettings } from './settings.js';
 import { createStore } from './store.js';
 import { activeMode, type ActiveMode } from './ui/active-mode.js';
 import { createCommands } from './ui/commands.js';
 import { createCommentsView } from './ui/comments-view.js';
+import { createGuidesView, nearestGuide } from './ui/guides-view.js';
 import { createInspectPanel, type InspectReading } from './ui/inspect-panel.js';
 import { createOverlayView } from './ui/overlay-view.js';
 import { createPaletteView } from './ui/palette-view.js';
@@ -259,6 +262,82 @@ const mountUi = (options: MountOptions): (() => void) => {
 		}
 	});
 
+	// ------------------------------------------------------------------ guides
+
+	/** Below this a gesture is a click on (or beside) a guide; above it, a drag. */
+	const GUIDE_DRAG_THRESHOLD = 4;
+
+	let guideOrigin: { x: number; y: number } | null = null;
+	// The guide a drag picked up, if any — null means the gesture is placing a
+	// new one rather than moving one that already exists.
+	let guideDrag: { id: string } | null = null;
+
+	const resetGuideDrag = (): void => {
+		guideOrigin = null;
+		guideDrag = null;
+	};
+
+	/**
+	 * Every element's rect on the page, gathered once per gesture rather than
+	 * on every `pointermove` — `snapPosition` is cheap, walking the whole DOM
+	 * to feed it is not, and a guide only needs to know what is nearby at the
+	 * moment it starts moving.
+	 */
+	const guideCandidates = (): Rect[] =>
+		Array.from(document.querySelectorAll('*'))
+			.filter((element) => !host.contains(element))
+			.map((element) => element.getBoundingClientRect())
+			.filter((rect) => rect.width > 0 && rect.height > 0);
+
+	const onGuidePointerDown = guard((event: PointerEvent) => {
+		if (!store.guiding() || event.composedPath().includes(host)) return;
+		event.preventDefault();
+		guideOrigin = { x: event.clientX, y: event.clientY };
+		const hit = nearestGuide(store.guides(), guideOrigin);
+		guideDrag = hit ? { id: hit.id } : null;
+	});
+
+	const onGuidePointerMove = guard((event: PointerEvent) => {
+		if (!guideDrag) return;
+		const guide = store.guides().find((item) => item.id === guideDrag?.id);
+		if (!guide) return;
+		const coordinate = guide.orientation === 'vertical' ? event.clientX : event.clientY;
+		const otherGuides = store.guides().filter((item) => item.id !== guide.id);
+		store.moveGuide(guide.id, snapPosition(guide.orientation, coordinate, guideCandidates(), otherGuides));
+	});
+
+	const onGuidePointerUp = guard((event: PointerEvent) => {
+		if (!store.guiding() || !guideOrigin) {
+			resetGuideDrag();
+			return;
+		}
+		const dx = event.clientX - guideOrigin.x;
+		const dy = event.clientY - guideOrigin.y;
+		const moved = Math.hypot(dx, dy) >= GUIDE_DRAG_THRESHOLD;
+
+		if (guideDrag) {
+			// A real drag already moved the guide live, in onGuidePointerMove. A
+			// gesture that never crossed the threshold reads as a plain click on
+			// that guide instead: select it rather than leave it untouched.
+			if (!moved) store.selectGuide(guideDrag.id, event.shiftKey);
+			resetGuideDrag();
+			return;
+		}
+
+		guideOrigin = null;
+		// A drag that started on empty canvas and never landed on a guide places
+		// nothing — that is what dragging past a threshold with no guide under
+		// the pointer already means everywhere else in this file (see pill-view).
+		if (moved) return;
+		// Shift is free here: the only other place it means something for a
+		// click is the inspector's own multi-select, and `store.guiding()`
+		// already routes every click through this branch instead of that one.
+		const orientation: Orientation = event.shiftKey ? 'horizontal' : 'vertical';
+		const coordinate = orientation === 'vertical' ? event.clientX : event.clientY;
+		const position = snapPosition(orientation, coordinate, guideCandidates(), store.guides());
+		store.addGuide({ id: crypto.randomUUID(), orientation, position });
+	});
+
 	const a11y = createA11yTool({ loadAxe, excludeHost: host });
 	const layout = createLayoutTool({ excludeHost: host });
 	const typography = createTypographyTool({ excludeHost: host });
@@ -354,6 +433,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 		setPanel('none');
 		resolver.cancel();
 		freeze.release();
+		// `setActive(false)` already clears the store's own guide state; this is
+		// only the in-flight gesture tracked outside it, in case standing down
+		// happens mid-drag.
+		resetGuideDrag();
 	};
 
 	const announce = (message: string): void => {
@@ -694,6 +777,21 @@ const mountUi = (options: MountOptions): (() => void) => {
 				actions.toggleMeasure();
 				return;
 			}
+			case 'g':
+			case 'G': {
+				event.preventDefault();
+				store.setGuiding(!store.guiding());
+				return;
+			}
+			case 'Backspace': {
+				// Silently does nothing with an empty selection, same as `T` with
+				// nothing hovered — a shortcut with no target is not an error.
+				const selected = store.selectedGuideIds();
+				if (selected.length === 0) return;
+				event.preventDefault();
+				store.removeGuides(selected);
+				return;
+			}
 			case 't':
 			case 'T': {
 				event.preventDefault();
@@ -721,6 +819,12 @@ const mountUi = (options: MountOptions): (() => void) => {
 		// A click on our own chrome retargets to the host element, so it would
 		// otherwise read as a click on the page underneath it.
 		if (event.composedPath().includes(host)) return;
+
+		// `onGuidePointerDown`/`onGuidePointerUp` already handled this gesture —
+		// placing, moving or selecting a guide — so the click that necessarily
+		// follows a pointer press-release must not also select or open whatever
+		// page element happened to be underneath it.
+		if (store.guiding()) return;
 
 		if (pointing()) {
 			event.preventDefault();
@@ -789,6 +893,12 @@ const mountUi = (options: MountOptions): (() => void) => {
 	// and without this the overlay is stuck showing a distance forever.
 	window.addEventListener('blur', clearComparing);
 	document.addEventListener('click', onClick, { capture: true });
+	document.addEventListener('pointerdown', onGuidePointerDown);
+	document.addEventListener('pointermove', onGuidePointerMove);
+	document.addEventListener('pointerup', onGuidePointerUp);
+	// Same reasoning as `clearComparing`'s: a drag interrupted by losing window
+	// focus otherwise never sees the `pointerup` that would end it.
+	window.addEventListener('blur', resetGuideDrag);
 
 	let disposeView = () => {};
 	createRoot((dispose) => {
@@ -796,6 +906,9 @@ const mountUi = (options: MountOptions): (() => void) => {
 			onCopy: () => void copyContexts(store.selection()),
 			onClear: () => store.clearSelection(),
 		});
+		// After the overlay view: a guide is meant to sit visually on top of the
+		// box model bands and highlight ring it draws, not under them.
+		createGuidesView({ guides: store.guides, selectedGuideIds: store.selectedGuideIds }, shadow);
 		createPanelsView(
 			{
 				panel,
@@ -880,6 +993,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 		document.removeEventListener('keyup', onAltKeyUp);
 		window.removeEventListener('blur', clearComparing);
 		document.removeEventListener('click', onClick, { capture: true });
+		document.removeEventListener('pointerdown', onGuidePointerDown);
+		document.removeEventListener('pointermove', onGuidePointerMove);
+		document.removeEventListener('pointerup', onGuidePointerUp);
+		window.removeEventListener('blur', resetGuideDrag);
 		resolver.cancel();
 		freeze.release();
 		setCommenting(false);

@@ -96,4 +96,105 @@ describe('createStore', () => {
 			dispose();
 		});
 	});
+
+	describe('guides', () => {
+		const guide = { id: 'a', orientation: 'vertical' as const, position: 100 };
+
+		it('starts with no guides and guide mode off', () => {
+			createRoot((dispose) => {
+				const store = createStore();
+				expect(store.guides()).toEqual([]);
+				expect(store.guiding()).toBe(false);
+				expect(store.selectedGuideIds()).toEqual([]);
+				dispose();
+			});
+		});
+
+		it('adds a guide without disturbing the others already placed', () => {
+			createRoot((dispose) => {
+				const store = createStore();
+				store.addGuide(guide);
+				store.addGuide({ id: 'b', orientation: 'horizontal', position: 50 });
+				expect(store.guides().map((item) => item.id)).toEqual(['a', 'b']);
+				dispose();
+			});
+		});
+
+		it('moves only the guide with the matching id', () => {
+			createRoot((dispose) => {
+				const store = createStore();
+				store.addGuide(guide);
+				store.addGuide({ id: 'b', orientation: 'horizontal', position: 50 });
+
+				store.moveGuide('a', 240);
+
+				expect(store.guides()).toEqual([
+					{ id: 'a', orientation: 'vertical', position: 240 },
+					{ id: 'b', orientation: 'horizontal', position: 50 },
+				]);
+				dispose();
+			});
+		});
+
+		it('a plain select replaces the selection, a second click on the same id clears it', () => {
+			createRoot((dispose) => {
+				const store = createStore();
+				store.selectGuide('a', false);
+				expect(store.selectedGuideIds()).toEqual(['a']);
+				store.selectGuide('b', false);
+				expect(store.selectedGuideIds()).toEqual(['b']);
+				store.selectGuide('b', false);
+				expect(store.selectedGuideIds()).toEqual([]);
+				dispose();
+			});
+		});
+
+		it('an additive select toggles one id in and out of the selection', () => {
+			createRoot((dispose) => {
+				const store = createStore();
+				store.selectGuide('a', false);
+				store.selectGuide('b', true);
+				expect(store.selectedGuideIds().sort()).toEqual(['a', 'b']);
+				store.selectGuide('a', true);
+				expect(store.selectedGuideIds()).toEqual(['b']);
+				dispose();
+			});
+		});
+
+		it('removes exactly the requested guides, leaving the rest', () => {
+			createRoot((dispose) => {
+				const store = createStore();
+				store.addGuide(guide);
+				store.addGuide({ id: 'b', orientation: 'horizontal', position: 50 });
+				store.addGuide({ id: 'c', orientation: 'vertical', position: 10 });
+				store.selectGuide('a', false);
+				store.selectGuide('c', true);
+
+				store.removeGuides(['a', 'c']);
+
+				expect(store.guides().map((item) => item.id)).toEqual(['b']);
+				// A stale id left in the selection would make the next Backspace
+				// silently target a guide that no longer exists.
+				expect(store.selectedGuideIds()).toEqual([]);
+				dispose();
+			});
+		});
+
+		it('turning the inspector off clears guides, guiding mode and the guide selection', () => {
+			createRoot((dispose) => {
+				const store = createStore();
+				store.setActive(true);
+				store.setGuiding(true);
+				store.addGuide(guide);
+				store.selectGuide('a', false);
+
+				store.setActive(false);
+
+				expect(store.guiding()).toBe(false);
+				expect(store.guides()).toEqual([]);
+				expect(store.selectedGuideIds()).toEqual([]);
+				dispose();
+			});
+		});
+	});
 });

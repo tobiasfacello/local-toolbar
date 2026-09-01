@@ -301,3 +301,69 @@ describe('formatMeasurement', () => {
 		expect(text).toContain('color — #000000 sobre #ffffff (21:1)');
 	});
 });
+
+import { formatGuide } from '../src/engine/format.js';
+
+describe('formatGuide', () => {
+	const hero = {
+		preview: '<h1>',
+		componentName: 'Hero',
+		source: { fileName: 'src/Hero.tsx', lineNumber: 12 },
+		listItemKey: null,
+	};
+	const cta = {
+		preview: '<button class="cta">',
+		componentName: 'Hero',
+		source: { fileName: 'src/Hero.tsx', lineNumber: 42 },
+		listItemKey: null,
+	};
+
+	it('names the elements that miss the guide, not the ones that meet it', () => {
+		const text = formatGuide(
+			{ id: 'a', orientation: 'vertical', position: 240 },
+			[
+				{ location: hero, offBy: 0 },
+				{ location: cta, offBy: 4 },
+			],
+		);
+
+		expect(text).toContain('guide vertical @ 240px');
+		expect(text).toContain('1 elemento alinea');
+		expect(text).toContain('<button class="cta"> in Hero (at src/Hero.tsx:42) está a 4px');
+	});
+
+	it('says so plainly when everything aligns', () => {
+		const text = formatGuide({ id: 'a', orientation: 'vertical', position: 240 }, [
+			{ location: hero, offBy: 0 },
+		]);
+
+		expect(text).toContain('1 elemento alinea');
+		expect(text).not.toContain('está a');
+	});
+
+	// The brief's own two tests both happen to align exactly one element, so a
+	// formatGuide that always prints "1 elemento alinea" regardless of `along`
+	// would pass both. This pins the count itself: 2 aligned, not 1 or 3, and a
+	// plural "elementos alinean" rather than a hardcoded singular.
+	it('counts every aligned element, not just whether there was one', () => {
+		const text = formatGuide({ id: 'a', orientation: 'horizontal', position: 80 }, [
+			{ location: hero, offBy: 0 },
+			{ location: cta, offBy: 0 },
+			{ location: { ...cta, source: { fileName: 'src/Hero.tsx', lineNumber: 50 } }, offBy: 6 },
+		]);
+
+		expect(text).toContain('guide horizontal @ 80px');
+		expect(text).toContain('2 elementos alinean');
+		expect(text).not.toContain('1 elemento');
+	});
+
+	it('lists every element that misses, each on its own line', () => {
+		const text = formatGuide({ id: 'a', orientation: 'vertical', position: 240 }, [
+			{ location: cta, offBy: 4 },
+			{ location: { ...hero, source: { fileName: 'src/Hero.tsx', lineNumber: 8 } }, offBy: 12 },
+		]);
+
+		expect(text).toContain('<button class="cta"> in Hero (at src/Hero.tsx:42) está a 4px');
+		expect(text).toContain('<h1> in Hero (at src/Hero.tsx:8) está a 12px');
+	});
+});

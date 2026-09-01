@@ -279,6 +279,65 @@ describe('mountOverlay', () => {
 		expect(event.defaultPrevented).toBe(false);
 	});
 
+	it('yields G to typing, like the other bare-letter shortcuts', () => {
+		mount();
+		press('a', { altKey: true }); // the switch that owns 'g' is gated on this
+		const input = document.createElement('input');
+		document.body.append(input);
+		const event = new KeyboardEvent('keydown', {
+			key: 'g',
+			bubbles: true,
+			cancelable: true,
+		});
+		input.dispatchEvent(event);
+		expect(event.defaultPrevented).toBe(false);
+	});
+
+	// A plain (non-`PointerEvent`) `MouseEvent` still fires 'pointerdown'/'pointerup'
+	// listeners in jsdom — dispatch matches on the event's `type` string, not its
+	// constructor — and the guide handlers only ever read `clientX`/`clientY`/
+	// `shiftKey`, all of which `MouseEvent` already carries. The pointermove test
+	// above uses the same trick.
+	const pointer = (type: string, x: number, y: number): MouseEvent =>
+		new MouseEvent(type, { clientX: x, clientY: y, bubbles: true, cancelable: true });
+
+	// `press()` builds a non-cancelable KeyboardEvent (`cancelable` defaults to
+	// `false`), so `preventDefault()` is a no-op on it — the same reason the `M`
+	// typing test above builds its own event instead of using `press()`.
+	const backspace = (): KeyboardEvent => {
+		const event = new KeyboardEvent('keydown', {
+			key: 'Backspace',
+			bubbles: true,
+			cancelable: true,
+		});
+		document.dispatchEvent(event);
+		return event;
+	};
+
+	it('places a guide with a click in guide mode, selects it on a second click, and removes it with Backspace', () => {
+		mount();
+		press('a', { altKey: true });
+		press('g');
+
+		// A click on empty canvas places a new vertical guide at x=240 — jsdom
+		// lays out no real geometry, so nothing is nearby to snap to and it lands
+		// exactly there.
+		const down = document.dispatchEvent(pointer('pointerdown', 240, 100));
+		expect(down).toBe(false); // false means preventDefault() was called
+		document.dispatchEvent(pointer('pointerup', 240, 100));
+
+		// Clicking again within the hit distance of that same guide selects it
+		// instead of placing a second one.
+		document.dispatchEvent(pointer('pointerdown', 241, 100));
+		document.dispatchEvent(pointer('pointerup', 241, 100));
+
+		expect(backspace().defaultPrevented).toBe(true);
+
+		// The guide (and its selection) are gone: a second Backspace has nothing
+		// left to remove, so it does not claim the key this time.
+		expect(backspace().defaultPrevented).toBe(false);
+	});
+
 	it('never throws from the Alt-tracking listeners, blur included', () => {
 		// A keyup that fires while the window is unfocused never arrives — the
 		// regression this guards is a stuck comparison, not a crash, but a

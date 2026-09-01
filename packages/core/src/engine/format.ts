@@ -1,6 +1,7 @@
 import type { Comment } from '../comments/types.js';
 import type { Finding } from '../diagnostics/types.js';
 import type { ColorReading } from '../measure/color.js';
+import type { Guide } from '../measure/guides.js';
 import type { BoxModel, EdgeSizes, Gap } from '../measure/types.js';
 import type { Typography } from '../measure/typography.js';
 import { normalizeFilePath } from './paths.js';
@@ -185,6 +186,40 @@ export const formatMeasurement = (measurement: Measurement): string => {
 	if (measurement.relation) {
 		const { gap, to } = measurement.relation;
 		lines.push(`  gap — ${round(gap.value)}px ${gap.axis === 'vertical' ? 'a' : 'de'} ${to}`);
+	}
+
+	return lines.join('\n');
+};
+
+/**
+ * Renders a guide as which elements honour it, not merely where it sits.
+ *
+ * A guide is a claim a human made about alignment — "these should line up
+ * here" — and the elements that meet it are just a count, because there is
+ * nothing to act on there. The ones that miss are the point: each gets its
+ * own location line, because that miss is exactly the edit an agent needs to
+ * make.
+ *
+ * The offset reads as part of the same location note, not a second line, so
+ * it goes inside `formatContext`'s own bracket rather than after it — the
+ * same idiom `formatContext`'s own degraded branch already uses to tuck an
+ * explanation in there instead of opening a new line for it.
+ */
+export const formatGuide = (
+	guide: Guide,
+	along: Array<{ location: LocationParts; offBy: number }>,
+): string => {
+	const aligned = along.filter((entry) => entry.offBy === 0);
+	const missed = along.filter((entry) => entry.offBy !== 0);
+
+	const lines = [
+		`guide ${guide.orientation} @ ${round(guide.position)}px`,
+		aligned.length === 1 ? '1 elemento alinea' : `${aligned.length} elementos alinean`,
+	];
+
+	for (const entry of missed) {
+		const location = formatContext(entry.location);
+		lines.push(`  ${location.slice(0, -1)} está a ${round(entry.offBy)}px]`);
 	}
 
 	return lines.join('\n');
