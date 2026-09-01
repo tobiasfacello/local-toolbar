@@ -52,24 +52,193 @@ function LowContrast() {
 	);
 }
 
+// Fixtures for the layout and typography auditors (Task 10): the first time
+// either meets a real browser, which computes real geometry — jsdom never
+// does. Every element in this section zeroes its own margin explicitly so
+// the only off-scale or near-miss findings that fire are the ones each case
+// names, not incidental UA-stylesheet defaults picking up the tokens below.
+//
+// Deliberately only two tokens, not a --space-2 alongside them: a token's
+// value is matched against font-size too (the typography audit's "should be
+// var()" check doesn't know a token was meant for spacing), and 16px is also
+// this unstyled page's ambient body text size. A --space-2: 16px token turned
+// every ordinary paragraph on the page into an "off-scale-size" finding —
+// measured, not guessed, by adding and removing it and diffing the audit's
+// count. Real interaction, not part of any of the five cases below.
+const AUDIT_TOKENS_CSS = `
+	:root {
+		--text-lg: 18px;
+		--space-3: 24px;
+	}
+`;
+
+// 16px: identical to the page's ambient body text, on purpose. It merges
+// into the existing 16px cluster (difference 0, near-miss-size ignores it)
+// rather than adding a new distinct size for the global scan to trip on —
+// and, per the note above, 16 is safe precisely because no token holds it.
+const fixtureLabelStyle = { margin: 0, fontSize: 16, fontWeight: 600 } as const;
+
+// Case 1: a column of four cards with gaps of 24, 22, 24px. The middle gap
+// should read as an inconsistent-gap against the 24px the other two agree on.
+function GapFixture() {
+	const cards = ['Tarjeta A', 'Tarjeta B', 'Tarjeta C', 'Tarjeta D'];
+	const gapAfter = [24, 22, 24];
+	return (
+		<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+			<h3 style={fixtureLabelStyle}>
+				1. Separación de 24 / 22 / 24px — debería marcar un inconsistent-gap
+			</h3>
+			<div style={{ display: 'flex', flexDirection: 'column', width: 240 }}>
+				{cards.map((label, index) => (
+					<div
+						key={label}
+						style={{
+							height: 56,
+							marginBottom: gapAfter[index] ?? 0,
+							background: '#e8ecf1',
+							border: '1px solid #b9c2cf',
+						}}
+					>
+						{label}
+					</div>
+				))}
+			</div>
+		</div>
+	);
+}
+
+// Case 2: two buttons whose left edges differ by 3px, well inside the
+// near-miss band (0.5–4px) — a difference nobody typed on purpose.
+function AlignmentFixture() {
+	return (
+		<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+			<h3 style={fixtureLabelStyle}>
+				2. Bordes izquierdos a 3px — debería marcar un near-miss-alignment
+			</h3>
+			<div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+				<button type="button" style={{ width: 160, height: 40, padding: 0, fontSize: 16 }}>
+					Botón A
+				</button>
+				<button
+					type="button"
+					style={{
+						width: 160,
+						height: 40,
+						padding: 0,
+						fontSize: 16,
+						position: 'relative',
+						left: 3,
+					}}
+				>
+					Botón B (+3px)
+				</button>
+			</div>
+		</div>
+	);
+}
+
+// Case 3: font-size written by hand as 18px while --text-lg declares exactly
+// that value on :root — the token exists and this element ignored it.
+function OffScaleSizeFixture() {
+	return (
+		<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+			<h3 style={fixtureLabelStyle}>
+				3. font-size: 18px junto a --text-lg: 18px — debería marcar un off-scale-size
+			</h3>
+			<h2 style={{ margin: 0, fontSize: 18 }}>Encabezado con tamaño escrito a mano</h2>
+		</div>
+	);
+}
+
+// Case 4: 15px next to 16px, a pixel apart — indistinguishable at a glance,
+// which is exactly what near-miss-size exists to catch.
+function NearMissSizeFixture() {
+	return (
+		<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+			<h3 style={fixtureLabelStyle}>
+				4. 15px junto a 16px — debería marcar un near-miss-size
+			</h3>
+			<div style={{ display: 'flex', gap: 16 }}>
+				<p style={{ margin: 0, fontSize: 15 }}>Párrafo a 15px</p>
+				<p style={{ margin: 0, fontSize: 16 }}>Párrafo a 16px</p>
+			</div>
+		</div>
+	);
+}
+
+// Case 5: the false-positive guard. Four boxes, not three: inconsistentGaps
+// only flags a gap once its neighbours agree on a different one (frequency
+// >= 2), so three boxes — two gaps, neither repeated — would stay silent on
+// its own and prove nothing about the guard. Four boxes give three real
+// edge-to-edge gaps of 24, 18, 24px (each margin matches an existing token,
+// so it can't trip off-scale on its own; the container is sized to exactly
+// fit content + margins, so justify-content has no free space left to
+// redistribute and the gaps are the margins, precisely). Without the guard
+// this is exactly the shape inconsistentGaps exists to catch — two 24s and
+// an 18, six inside MAX_GAP_DIFFERENCE. With it, justify-content:
+// space-between marks the spread deliberate, and this should stay
+// completely silent.
+function GuardFixture() {
+	const boxStyle = { width: 40, height: 40, background: '#e8ecf1', border: '1px solid #b9c2cf' } as const;
+	return (
+		<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+			<h3 style={fixtureLabelStyle}>
+				5. space-between con separaciones desiguales — no debería marcar nada (guarda)
+			</h3>
+			<div style={{ display: 'flex', justifyContent: 'space-between', width: 234 }}>
+				<div style={{ ...boxStyle, marginRight: 24 }} />
+				<div style={{ ...boxStyle, marginRight: 18 }} />
+				<div style={{ ...boxStyle, marginRight: 24 }} />
+				<div style={boxStyle} />
+			</div>
+		</div>
+	);
+}
+
+function AuditFixtures() {
+	return (
+		<section style={{ display: 'flex', flexDirection: 'column', gap: 32, marginTop: 24 }}>
+			<div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+				{/* fontSize pinned to the ambient 16px: the default h2 size (1.5em,
+				24px) exactly equals --space-3 and would itself pick up an
+				unintended off-scale-size finding. */}
+				<h2 style={{ margin: 0, fontSize: 16 }}>Fixtures para los auditores de layout y tipografía</h2>
+				<p style={{ margin: 0 }}>
+					Activá el overlay (<kbd>Alt</kbd>+<kbd>A</kbd>) y corré la auditoría (<kbd>A</kbd>). Cada
+					caso indica qué hallazgo debería producir.
+				</p>
+			</div>
+			<GapFixture />
+			<AlignmentFixture />
+			<OffScaleSizeFixture />
+			<NearMissSizeFixture />
+			<GuardFixture />
+		</section>
+	);
+}
+
 export default function App() {
 	return (
-		<main>
-			<h1>local-toolbar playground</h1>
-			<p>
-				Press <kbd>Alt</kbd>+<kbd>A</kbd> to activate, hover an element, then{' '}
-				<kbd>⌘C</kbd>. Press <kbd>A</kbd> to run the accessibility audit, then{' '}
-				<kbd>⌘</kbd>+<kbd>⇧</kbd>+<kbd>C</kbd> to copy its findings.
-			</p>
-			<LoginForm />
-			<ul>
-				{ITEMS.map((item) => (
-					<ListItem key={item.id} label={item.label} />
-				))}
-			</ul>
-			<MissingAlt />
-			<UnlabelledButton />
-			<LowContrast />
-		</main>
+		<>
+			<style>{AUDIT_TOKENS_CSS}</style>
+			<main>
+				<h1>local-toolbar playground</h1>
+				<p>
+					Press <kbd>Alt</kbd>+<kbd>A</kbd> to activate, hover an element, then{' '}
+					<kbd>⌘C</kbd>. Press <kbd>A</kbd> to run the accessibility audit, then{' '}
+					<kbd>⌘</kbd>+<kbd>⇧</kbd>+<kbd>C</kbd> to copy its findings.
+				</p>
+				<LoginForm />
+				<ul>
+					{ITEMS.map((item) => (
+						<ListItem key={item.id} label={item.label} />
+					))}
+				</ul>
+				<MissingAlt />
+				<UnlabelledButton />
+				<LowContrast />
+				<AuditFixtures />
+			</main>
+		</>
 	);
 }
