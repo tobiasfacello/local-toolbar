@@ -129,6 +129,22 @@ describe('findings store', () => {
 		expect(store.unavailable().get('a11y')).toBe('axe-core is not installed');
 	});
 
+	it('drops a stale unavailable reason once the tool runs again', () => {
+		// Without this, a transient failure (a slow CDN, say) would keep telling
+		// the panel a tool "never ran" long after a later attempt actually
+		// succeeded — the exact confusion `unavailable` exists to prevent.
+		const store = createFindingsStore();
+		store.markUnavailable('a11y', 'axe-core is not installed');
+		store.clearUnavailable('a11y');
+		expect(store.unavailable().has('a11y')).toBe(false);
+	});
+
+	it('does nothing when clearing a tool that was never marked unavailable', () => {
+		const store = createFindingsStore();
+		expect(() => store.clearUnavailable('a11y')).not.toThrow();
+		expect(store.unavailable().size).toBe(0);
+	});
+
 	it('ignores an empty merge', () => {
 		const store = createFindingsStore();
 		store.merge([finding()]);

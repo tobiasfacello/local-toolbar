@@ -58,6 +58,24 @@ export const createFindingsStore = () => {
 	};
 
 	/**
+	 * Drops a stale "could not start" reason once a later run of the same tool
+	 * gets further than the last one did.
+	 *
+	 * Without this, a transient failure — a slow CDN the first time axe loaded —
+	 * would keep telling the panel the tool "never ran" long after a later scan
+	 * actually succeeded, which is worse than the silence `unavailable` exists
+	 * to replace.
+	 */
+	const clearUnavailable = (kind: FindingKind): void => {
+		setUnavailable((current) => {
+			if (!current.has(kind)) return current;
+			const next = new Map(current);
+			next.delete(kind);
+			return next;
+		});
+	};
+
+	/**
 	 * What the panel renders: the active tool's findings, filtered by severity.
 	 *
 	 * Findings without a severity — everything from the performance tools — are
@@ -93,6 +111,7 @@ export const createFindingsStore = () => {
 		setActiveKind,
 		unavailable,
 		markUnavailable,
+		clearUnavailable,
 		countFor,
 	};
 };

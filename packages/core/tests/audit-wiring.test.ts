@@ -154,6 +154,17 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
+/** The findings panel, distinguished from the Open Graph sheet — both use `.lt-sheet`. */
+const findingsSheet = (): HTMLElement | undefined =>
+	Array.from(shadowOf().querySelectorAll<HTMLElement>('.lt-sheet')).find(
+		(sheet) => sheet.querySelector('.lt-sheet-title')?.textContent === 'Hallazgos',
+	);
+
+const tabButton = (label: string): HTMLElement | undefined =>
+	Array.from(findingsSheet()?.querySelectorAll<HTMLElement>('button') ?? []).find((button) =>
+		button.textContent?.startsWith(label),
+	);
+
 describe('running the audit when axe is unavailable', () => {
 	it('still merges layout and typography findings, and lets them be copied', async () => {
 		openShadow();
@@ -197,5 +208,86 @@ describe('running the audit when axe is unavailable', () => {
 			.map((call) => String(call[0]))
 			.find((message) => message.startsWith('[local-toolbar] audit:'));
 		expect(summary).toBe('[local-toolbar] audit: 3 issues — press ⌘⇧C to copy them with their source locations');
+	});
+});
+
+describe('seeing the audit findings, not just the badge', () => {
+	it('opens a panel with the findings once the audit finishes', async () => {
+		openShadow();
+		seedFindableContent();
+		mount();
+
+		runCommand('Audit');
+		await flush();
+
+		const sheet = findingsSheet();
+		expect(sheet?.hidden).toBe(false);
+		// 2 layout findings + 1 typography finding — a11y never ran (see the mock
+		// at the top of this file) but that must not hide the other two.
+		expect(sheet?.querySelectorAll('.lt-issue')).toHaveLength(3);
+	});
+
+	it('tells a person accessibility never ran, instead of just showing no findings', async () => {
+		openShadow();
+		seedFindableContent();
+		mount();
+
+		runCommand('Audit');
+		await flush();
+
+		// The exact gap a reviewer flagged: `markUnavailable` used to have no
+		// consumer, so an empty accessibility tab was indistinguishable from a
+		// clean one.
+		expect(findingsSheet()?.textContent).toContain('axe unavailable in test');
+	});
+
+	it('scopes the list to one tool at a time, and back to every audited kind', async () => {
+		openShadow();
+		seedFindableContent();
+		mount();
+
+		runCommand('Audit');
+		await flush();
+
+		tabButton('Layout')?.click();
+		expect(findingsSheet()?.querySelectorAll('.lt-issue')).toHaveLength(2);
+
+		tabButton('Tipografía')?.click();
+		expect(findingsSheet()?.querySelectorAll('.lt-issue')).toHaveLength(1);
+
+		tabButton('Todos')?.click();
+		expect(findingsSheet()?.querySelectorAll('.lt-issue')).toHaveLength(3);
+	});
+
+	it('highlights a finding on the page when its row is clicked', async () => {
+		openShadow();
+		seedFindableContent();
+		mount();
+
+		runCommand('Audit');
+		await flush();
+
+		const label = shadowOf().querySelector<HTMLElement>('.lt-label');
+		expect(label?.hidden).toBe(true);
+
+		findingsSheet()?.querySelector<HTMLElement>('.lt-issue')?.click();
+
+		expect(label?.hidden).toBe(false);
+	});
+
+	it('re-opens on the "every kind" tab on a fresh run, even after Open Graph left its own kind active', async () => {
+		openShadow();
+		seedFindableContent();
+		mount();
+
+		runCommand('Open Graph');
+		await flush();
+
+		runCommand('Audit');
+		await flush();
+
+		// A stale `activeKind` left as `'open-graph'` would show none of the
+		// three audited kinds and leave every tab looking unselected.
+		expect(findingsSheet()?.querySelectorAll('.lt-issue')).toHaveLength(3);
 	});
 });

@@ -58,6 +58,7 @@ import { createStore } from './store.js';
 import { activeMode, type ActiveMode } from './ui/active-mode.js';
 import { createCommands } from './ui/commands.js';
 import { createCommentsView } from './ui/comments-view.js';
+import { createFindingsPanel } from './ui/findings-panel.js';
 import { createGuidesView, nearestGuide } from './ui/guides-view.js';
 import { createInspectPanel, type InspectReading } from './ui/inspect-panel.js';
 import { createOverlayView } from './ui/overlay-view.js';
@@ -608,6 +609,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 	 */
 	const runAudit = async (): Promise<Finding[]> => {
 		try {
+			// Cleared before the attempt, not only set on failure: a tool that
+			// failed once and now succeeds must not keep telling the panel it
+			// "never ran" for the rest of the session.
+			findings.clearUnavailable('a11y');
 			await a11y.start((batch) => findings.merge(batch));
 		} catch (error) {
 			// Axe failing to load says nothing about layout or typography, which
@@ -633,6 +638,55 @@ const mountUi = (options: MountOptions): (() => void) => {
 				`${matched.length > 0 ? ' — press ⌘⇧C to copy them with their source locations' : ''}`,
 		);
 		return matched;
+	};
+
+	/**
+	 * What a human pressing `A` (or running "Audit" from the palette) triggers:
+	 * `runAudit` plus the panel that shows what it found. Kept separate from
+	 * `runAudit` itself, which `requestHandlers.runAudit` below also calls for
+	 * the agent daemon — an unattended request has no one to show a panel to.
+	 *
+	 * `activeKind` is reset to "every audited kind" on every run rather than
+	 * left as whatever it was: `inspectOpenGraph` sets it to `'open-graph'`
+	 * while its own panel is open, and a stale value here would make this
+	 * panel look at open-graph findings — or nothing at all — instead of what
+	 * the audit just produced.
+	 */
+	const showAudit = async (): Promise<void> => {
+		await runAudit();
+		findings.setActiveKind(null);
+		setPanel('findings');
+	};
+
+	/** `findings.countFor` scoped to what `A` runs — null sums every audited kind, for the "Todos" tab. */
+	const auditCountFor = (kind: FindingKind | null): number =>
+		kind === null
+			? AUDIT_KINDS.reduce((total, item) => total + findings.countFor(item), 0)
+			: findings.countFor(kind);
+
+	/**
+	 * What clicking a finding does: shows exactly which element it is about —
+	 * the same highlight and label a hover already gives — and jumps straight
+	 * to its source when one resolved, the same thing a plain click already
+	 * does for whatever is hovered on the page.
+	 *
+	 * A list has no hover of its own to preview with first, the way the page
+	 * does, so the two steps a normal pick takes (hover to preview, click to
+	 * commit) collapse into the one gesture a row actually offers. The context
+	 * is the finding's own already-resolved one, not a fresh `focus()` call —
+	 * re-resolving would just ask bippy the same question the audit already
+	 * answered.
+	 */
+	const onFindingSelect = (finding: Finding): void => {
+		const target = finding.element;
+		if (target?.isConnected) {
+			store.setHovered(target);
+			store.setContext(finding.context);
+			// Optional call, not a hard dependency: jsdom has no implementation, and
+			// every real browser this ships to does.
+			target.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+		}
+		if (finding.context?.source) void openInEditor(finding.context.source);
 	};
 
 	/** The fields of a `ResolvedContext` that survive to the agent — never `element` or `stack`. */
@@ -889,7 +943,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 		toggleCaptureRegion: actions.toggleCaptureRegion,
 		toggleComments: actions.toggleComments,
 		openCommentCount: () => comments.visible().length,
-		runAudit: () => void runAudit(),
+		runAudit: () => void showAudit(),
 		// Filtered to AUDIT_KINDS, not findings().length: the palette badge and
 		// the "Copiar los hallazgos" enablement are both about what `A` runs, and
 		// the store also carries Open Graph findings — counting everything made
@@ -1124,7 +1178,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 			case 'A': {
 				// Bare `a`, not Alt+A: the toggle is handled above and returned.
 				event.preventDefault();
-				void runAudit();
+				void showAudit();
 				return;
 			}
 			case 'f':
@@ -1324,6 +1378,27 @@ const mountUi = (options: MountOptions): (() => void) => {
 				panel,
 				close: () => setPanel('none'),
 				reading: inspectReading,
+			},
+			shadow,
+		);
+		createFindingsPanel(
+			{
+				panel,
+				close: () => setPanel('none'),
+				findings: () => {
+					const visible = findings.visible();
+					// `activeKind` is null on the "Todos" tab, which `visible()` alone
+					// would also let through any lingering Open Graph findings from an
+					// earlier `O` — the audit only ever means its own three kinds.
+					return findings.activeKind() === null
+						? visible.filter((finding) => AUDIT_KINDS.includes(finding.kind))
+						: visible;
+				},
+				activeKind: findings.activeKind,
+				setActiveKind: findings.setActiveKind,
+				countFor: auditCountFor,
+				unavailable: findings.unavailable,
+				onSelect: onFindingSelect,
 			},
 			shadow,
 		);

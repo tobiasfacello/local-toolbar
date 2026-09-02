@@ -5,7 +5,7 @@ import { element } from './dom.js';
 import { icon } from './icons.js';
 
 /** Which sheet is on screen. Only one at a time: they are all modal. */
-export type Panel = 'none' | 'open-graph' | 'palette' | 'inspect';
+export type Panel = 'none' | 'open-graph' | 'palette' | 'inspect' | 'findings';
 
 export interface PanelsSource {
 	panel: Accessor<Panel>;

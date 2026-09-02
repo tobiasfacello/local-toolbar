@@ -605,6 +605,29 @@ export const overlayCss = `
   align-items: baseline;
 }
 
+/*
+ * Only the findings panel's rows carry \`role="button"\` — the Open Graph
+ * sheet's own \`lt-issue\` rows have nothing to click through to, so they stay
+ * plain list items rather than gaining an affordance they cannot act on.
+ */
+.lt-issue[role="button"] {
+  padding: var(--lt-space-4);
+  margin: calc(var(--lt-space-4) * -1);
+  border-radius: var(--lt-radius-sm);
+  cursor: pointer;
+  transition: background var(--lt-duration-fast) var(--lt-ease-smooth-out);
+}
+
+.lt-issue[role="button"]:hover,
+.lt-issue[role="button"]:focus-visible {
+  background: var(--lt-neutral05);
+}
+
+.lt-issue[role="button"]:focus-visible {
+  outline: 2px solid var(--lt-selection);
+  outline-offset: -1px;
+}
+
 .lt-badge {
   padding: var(--lt-space-2) var(--lt-space-6);
   border-radius: var(--lt-radius-sm);
