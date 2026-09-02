@@ -101,7 +101,7 @@ describe('inconsistentGaps', () => {
 });
 
 describe('offScaleValues', () => {
-	const index = { byName: new Map(), byValue: new Map([['24px', ['--space-3']]]) };
+	const index = { byName: new Map(), byValue: new Map([['24px', ['--space-3']]]), usedWith: new Map() };
 
 	it('reports a padding that matches no token', () => {
 		const found = offScaleValues({ top: 22, right: 0, bottom: 0, left: 0 }, 'padding', index);
@@ -118,9 +118,24 @@ describe('offScaleValues', () => {
 	});
 
 	it('says nothing at all when the page declares no tokens', () => {
-		const empty = { byName: new Map(), byValue: new Map() };
+		const empty = { byName: new Map(), byValue: new Map(), usedWith: new Map() };
 
 		expect(offScaleValues({ top: 22, right: 0, bottom: 0, left: 0 }, 'padding', empty)).toEqual([]);
+	});
+
+	it('reports a margin whose matching value is a token used only for a different kind of property', () => {
+		// The false-positive guard fixture's own bug (Task 23, Part 3): a
+		// spacing check must not be satisfied by a token it can prove is a
+		// type token — that is silently *not guarding* anything.
+		const typeIndex = {
+			byName: new Map(),
+			byValue: new Map([['18px', ['--text-lg']]]),
+			usedWith: new Map([['--text-lg', new Set(['font-size'])]]),
+		};
+
+		const found = offScaleValues({ top: 0, right: 18, bottom: 0, left: 0 }, 'margin', typeIndex);
+
+		expect(found).toEqual([{ side: 'right', property: 'margin', value: '18px' }]);
 	});
 });
 

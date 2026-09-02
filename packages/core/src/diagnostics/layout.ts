@@ -130,7 +130,7 @@ export const offScaleValues = (
 		const size = edges[side];
 		if (size === 0) continue;
 		const value = `${size}px`;
-		if (tokenFor(index, value) === null) found.push({ side, property, value });
+		if (tokenFor(index, value, property) === null) found.push({ side, property, value });
 	}
 	return found;
 };

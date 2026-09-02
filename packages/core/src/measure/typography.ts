@@ -227,7 +227,7 @@ export const readTypography = (
 			// Only worth naming when the CSS did not already reach it through a
 			// token: that is the whole finding — the value exists in the system and
 			// somebody typed it by hand anyway.
-			matches: via === null ? tokenFor(index, value) : null,
+			matches: via === null ? tokenFor(index, value, property) : null,
 		};
 	};
 
