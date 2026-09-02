@@ -1,4 +1,5 @@
 import { HALO_DARK, HALO_LIGHT, scale, SELECTION } from '@local-toolbar/tokens';
+import { outward } from '../measure/box-model.js';
 import type { BoxModel, EdgeSizes, Gap, Rect } from '../measure/types.js';
 
 /**
@@ -51,7 +52,14 @@ const paintBand = (ctx: CanvasRenderingContext2D, outer: Rect, edges: EdgeSizes,
 
 /** Paints the four CSS boxes as concentric translucent bands, DevTools-style. */
 export const drawBoxModel = (ctx: CanvasRenderingContext2D, box: BoxModel): void => {
-	paintBand(ctx, box.margin, box.edges.margin, MARGIN_FILL);
+	// box.margin was inflated by the *magnitude* of a negative margin (see
+	// box-model.ts's `outward`), but box.edges.margin keeps the true signed
+	// value for formatMeasurement and the inspect panel. frame() below treats
+	// its edges argument as literal picture-frame thicknesses around outer, so
+	// it needs the same magnitude box.margin was built from, not the raw
+	// signed one — passing the latter reopens the negative-margin bug here,
+	// against a rect that no longer matches it.
+	paintBand(ctx, box.margin, outward(box.edges.margin), MARGIN_FILL);
 	paintBand(ctx, box.border, box.edges.border, BORDER_FILL);
 	paintBand(ctx, box.padding, box.edges.padding, PADDING_FILL);
 	// Content has no edges of its own to frame — it is the box left once the

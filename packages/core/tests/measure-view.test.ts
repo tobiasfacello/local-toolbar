@@ -1,5 +1,6 @@
 import { HALO_DARK, HALO_LIGHT, SELECTION } from '@local-toolbar/tokens';
 import { describe, expect, it, vi } from 'vitest';
+import { readBoxModel } from '../src/measure/box-model.js';
 import type { Rect } from '../src/measure/types.js';
 import { drawBoxModel, drawGap, drawXray } from '../src/ui/measure-view.js';
 
@@ -223,6 +224,39 @@ describe('drawBoxModel', () => {
 		expect(alphaOf(marginFill)).toBeLessThan(alphaOf(borderFill));
 		expect(alphaOf(borderFill)).toBeLessThan(alphaOf(paddingFill));
 		expect(alphaOf(paddingFill)).toBeLessThan(alphaOf(contentFill));
+	});
+
+	// Every fixture above is hand-built with `box.margin` and `box.edges.margin`
+	// already consistent with each other, which is exactly what a real negative
+	// margin breaks: `box.margin` is inflated by the *magnitude*, but
+	// `box.edges.margin` still carries the true signed value. Feeding both
+	// straight into `frame()` — which takes edges as literal picture-frame
+	// thicknesses — without reconciling them produces a negative-height rect
+	// that `fillRect` silently renders as a detached band floating outside
+	// `box.margin` instead of framing the border box. Only a real
+	// `readBoxModel` output exercises this; a hand-built fixture cannot be
+	// inconsistent by accident the way the real function's two derived fields
+	// can drift apart.
+	it('draws a real negative-margin box as a band enclosing the border, never a detached negative-dimension rect', () => {
+		const element = document.createElement('div');
+		element.style.setProperty('margin-top', '-20px');
+		document.body.append(element);
+		element.getBoundingClientRect = () =>
+			({ x: 10, y: 20, left: 10, top: 20, width: 200, height: 100, right: 210, bottom: 120 }) as DOMRect;
+
+		const negative = readBoxModel(element);
+		const ctx = context();
+
+		drawBoxModel(ctx as unknown as CanvasRenderingContext2D, negative);
+
+		const rects = ctx.fillRect.mock.calls.map(([left, top, width, height]) => ({ left, top, width, height }));
+		for (const rect of rects) {
+			expect(rect.width).toBeGreaterThanOrEqual(0);
+			expect(rect.height).toBeGreaterThanOrEqual(0);
+		}
+		// The margin band's top strip: the 20px gap between box.margin.top (0)
+		// and border.top (20) — not a rect floating above box.margin entirely.
+		expect(rects).toContainEqual({ left: 10, top: 0, width: 200, height: 20 });
 	});
 });
 

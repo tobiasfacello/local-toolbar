@@ -36,13 +36,24 @@ const inflate = (rect: Rect, by: EdgeSizes): Rect => ({
  *
  * Drawing the *magnitude* outward keeps every band the same size it would be
  * for the equivalent positive margin, in the position a margin band always
- * occupies, so `box.margin` always encloses `box.border` and nothing downstream
- * has to special-case a negative side. `box.edges.margin` still carries the
- * true signed values below, so `formatMeasurement` and the inspect panel — the
- * two places precise enough to say "this is negative, not reserved space" —
- * are not lied to; only the rect this feeds stops inverting over it.
+ * occupies, so `box.margin` always encloses `box.border`. `box.edges.margin`
+ * still carries the true signed values below, so `formatMeasurement` and the
+ * inspect panel — the two places precise enough to say "this is negative, not
+ * reserved space" — are not lied to; only the rect this feeds stops inverting
+ * over it.
+ *
+ * Exported because `box.margin` is not the only thing this bites: `ui/
+ * measure-view.ts`'s `drawBoxModel` decomposes `box.margin` into a picture
+ * frame using `box.edges.margin` as literal thicknesses, and that
+ * decomposition is only correct when the edges it receives agree with how
+ * the outer rect was inflated. Passing it the raw signed edges instead —
+ * easy to do, since both are sitting right there on the same `box` object —
+ * reopens this exact bug one file downstream: a detached, negative-dimension
+ * rect, framed against an outer box that no longer matches it. `drawBoxModel`
+ * re-applies `outward()` to `box.edges.margin` immediately before painting
+ * for exactly that reason.
  */
-const outward = (by: EdgeSizes): EdgeSizes => ({
+export const outward = (by: EdgeSizes): EdgeSizes => ({
 	top: Math.abs(by.top),
 	right: Math.abs(by.right),
 	bottom: Math.abs(by.bottom),
