@@ -11,6 +11,8 @@ import { callTool, handleMessage, renderList, TOOLS } from '../src/mcp.js';
 // @ts-expect-error -- plain JS module, no declarations by design
 import { createRemoteStore } from '../src/remote-store.js';
 // @ts-expect-error -- plain JS module, no declarations by design
+import { createRequestQueue } from '../src/requests.js';
+// @ts-expect-error -- plain JS module, no declarations by design
 import { createStore } from '../src/store.js';
 
 const comment = (overrides: Record<string, unknown> = {}) => ({
@@ -357,6 +359,104 @@ describe('acks the page can ask for', () => {
 				`http://${HOST}:${port}/acks?origin=${encodeURIComponent('http://localhost:5173')}`,
 			);
 			expect(await response.json()).toEqual({ ids: [] });
+		});
+	});
+});
+
+describe('requests the agent files with the browser', () => {
+	/** Runs the http server, wired to a queue the test can also drive directly. */
+	const serving = async (
+		body: (port: number, queue: ReturnType<typeof createRequestQueue>) => Promise<void>,
+	) => {
+		const store = createStore(path);
+		const queue = createRequestQueue();
+		const server = createHttpServer(store, queue);
+		await new Promise<void>((resolve) => server.listen(0, HOST, resolve));
+		try {
+			await body((server.address() as { port: number }).port, queue);
+		} finally {
+			await new Promise((resolve) => server.close(resolve));
+		}
+	};
+
+	it('enqueues over POST and hands the same request back over a claim', async () => {
+		await serving(async (port) => {
+			const posted = await fetch(`http://${HOST}:${port}/requests`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ origin: 'http://localhost:5173', kind: 'audit', params: { a: 1 } }),
+			});
+			expect(posted.status).toBe(200);
+			const { id } = (await posted.json()) as { id: string };
+
+			const claimed = await fetch(
+				`http://${HOST}:${port}/requests?origin=${encodeURIComponent('http://localhost:5173')}`,
+			);
+			expect(await claimed.json()).toEqual({
+				requests: [{ id, kind: 'audit', params: { a: 1 } }],
+			});
+		});
+	});
+
+	it('rejects an enqueue with no origin instead of filing it under undefined', async () => {
+		await serving(async (port) => {
+			const response = await fetch(`http://${HOST}:${port}/requests`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ kind: 'audit', params: {} }),
+			});
+			expect(response.status).toBe(400);
+		});
+	});
+
+	it('requires an origin to claim against, rather than handing back every request', async () => {
+		await serving(async (port) => {
+			const response = await fetch(`http://${HOST}:${port}/requests`);
+			expect(response.status).toBe(400);
+		});
+	});
+
+	it('never hands one origin a request filed under another', async () => {
+		await serving(async (port) => {
+			await fetch(`http://${HOST}:${port}/requests`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ origin: 'http://localhost:8000', kind: 'audit', params: {} }),
+			});
+
+			const claimed = await fetch(
+				`http://${HOST}:${port}/requests?origin=${encodeURIComponent('http://localhost:5173')}`,
+			);
+			expect(await claimed.json()).toEqual({ requests: [] });
+		});
+	});
+
+	it('settles the request an agent is waiting on through PUT /results', async () => {
+		// The route has to reach the exact queue instance the process is awaiting
+		// on — a route that settled a queue of its own would leave the agent
+		// hanging until its timeout, every time.
+		await serving(async (port, queue) => {
+			const { id } = queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+			const waiting = queue.await(id, 1000);
+
+			const response = await fetch(`http://${HOST}:${port}/results`, {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ id, result: { findings: ['one'] } }),
+			});
+			expect(response.status).toBe(200);
+			expect(await waiting).toEqual({ findings: ['one'] });
+		});
+	});
+
+	it('reports 404 for a result posted against an id nobody enqueued', async () => {
+		await serving(async (port) => {
+			const response = await fetch(`http://${HOST}:${port}/results`, {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ id: 'ghost', result: {} }),
+			});
+			expect(response.status).toBe(404);
 		});
 	});
 });

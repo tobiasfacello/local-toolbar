@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { createRequestQueue } from './requests.js';
 
 export const DEFAULT_PORT = 7331;
 /** Loopback only. Nothing here should be reachable from another machine. */
@@ -49,7 +50,7 @@ const send = (response, status, payload) => {
 	response.end(body);
 };
 
-export const createHttpServer = (store) =>
+export const createHttpServer = (store, queue = createRequestQueue()) =>
 	createServer((request, response) => {
 		const url = new URL(request.url ?? '/', `http://${HOST}`);
 
@@ -102,6 +103,64 @@ export const createHttpServer = (store) =>
 		 */
 		if (url.pathname === '/acks' && request.method === 'GET') {
 			send(response, 200, { ids: store.pendingAcks(url.searchParams.get('origin') ?? undefined) });
+			return;
+		}
+
+		/**
+		 * The reverse channel: an agent asks the browser for something instead of
+		 * only ever being asked.
+		 *
+		 * Shaped exactly like /acks, pointed the other way. The overlay already
+		 * polls this daemon every two seconds to learn what the agent resolved, so
+		 * a second question riding that same poll costs nothing new on the wire —
+		 * it just means the poll also comes back with work to do, not only
+		 * resolutions to apply. `/results` is where that work's answer comes back.
+		 */
+		if (url.pathname === '/requests' && request.method === 'POST') {
+			readJson(request)
+				.then((payload) => {
+					const origin = payload?.origin;
+					const kind = payload?.kind;
+					if (typeof origin !== 'string' || !origin) {
+						send(response, 400, { error: 'origin is required' });
+						return;
+					}
+					if (typeof kind !== 'string' || !kind) {
+						send(response, 400, { error: 'kind is required' });
+						return;
+					}
+					const { id } = queue.enqueue({ origin, kind, params: payload?.params ?? {} });
+					send(response, 200, { id });
+				})
+				.catch((error) => send(response, 400, { error: String(error.message ?? error) }));
+			return;
+		}
+
+		if (url.pathname === '/requests' && request.method === 'GET') {
+			const origin = url.searchParams.get('origin');
+			if (!origin) {
+				send(response, 400, { error: 'origin is required' });
+				return;
+			}
+			send(response, 200, { requests: queue.claim(origin) });
+			return;
+		}
+
+		if (url.pathname === '/results' && request.method === 'PUT') {
+			readJson(request)
+				.then((payload) => {
+					const id = payload?.id;
+					if (typeof id !== 'string' || !id) {
+						send(response, 400, { error: 'id is required' });
+						return;
+					}
+					// Whatever the browser could not produce still counts as an
+					// answer — null, same as a timeout, not a 400. The one thing that
+					// is actually an error here is an id nobody enqueued.
+					const found = queue.settle(id, payload?.result ?? null);
+					send(response, found ? 200 : 404, { ok: found });
+				})
+				.catch((error) => send(response, 400, { error: String(error.message ?? error) }));
 			return;
 		}
 
