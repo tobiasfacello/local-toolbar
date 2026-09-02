@@ -599,10 +599,10 @@ el core lo dice en consola.
 Medido con esbuild sobre el bundle real (`pnpm --filter local-toolbar size`):
 
 ```
-bundle: 119.8 KB raw, 39.6 KB gzip (budget 48.0 KB)
+bundle: 136.3 KB raw, 45.1 KB gzip (budget 48.0 KB)
 ```
 
-**39.6 KB gzip**, contra un presupuesto derivado de medir Solid (4.5 KB) y bippy
+**45.1 KB gzip**, contra un presupuesto derivado de medir Solid (4.5 KB) y bippy
 (8.4 KB) por separado. El script falla el build si se pasa.
 
 El presupuesto subió a **48 KB** para dejarle lugar a los cinco instrumentos que
