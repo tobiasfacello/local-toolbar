@@ -1038,6 +1038,70 @@ describe('the measurement tools', () => {
 		expect(result.content[0].text.toLowerCase()).toContain('otra');
 	});
 
+	it('says the browser is still working, not that no tab is open, when a claimed request times out', async () => {
+		// A tab can claim a request and still be mid-audit — axe plus layout plus
+		// typography plus fiber resolution — when the budget runs out. Telling the
+		// agent to open the page would be false: someone already has it open and
+		// is actively answering.
+		const store = createStore(path);
+		const queue = {
+			enqueue: () => ({ id: '1' }),
+			await: async () => ({ timedOut: true, claimed: true }),
+		};
+
+		const result = await callTool(store, 'run_audit', { origin: 'http://localhost:5173' }, queue);
+
+		expect(result.content[0].text).not.toContain('Ninguna pestaña');
+		expect(result.content[0].text).toContain('http://localhost:5173');
+	});
+
+	it('applies the same still-working distinction to inspect_element, through the shared helper', async () => {
+		const store = createStore(path);
+		const queue = {
+			enqueue: () => ({ id: '1' }),
+			await: async () => ({ timedOut: true, claimed: true }),
+		};
+
+		const result = await callTool(
+			store,
+			'inspect_element',
+			{ origin: 'http://localhost:5173', selector: '.cta' },
+			queue,
+		);
+
+		expect(result.content[0].text).not.toContain('Ninguna pestaña');
+	});
+
+	it('still reports plainly that no tab is open when the request was never claimed at all', async () => {
+		const store = createStore(path);
+		const queue = { enqueue: () => ({ id: '1' }), await: async () => null };
+
+		const result = await callTool(store, 'run_audit', { origin: 'http://localhost:5173' }, queue);
+
+		expect(result.content[0].text).toContain('Ninguna pestaña');
+	});
+
+	it('rejects an unknown finding kind by name instead of reporting a clean page', async () => {
+		const store = createStore(path);
+		await callTool(
+			store,
+			'run_audit',
+			{ origin: 'http://localhost:5173' },
+			fakeQueue({ findings: [finding()] }),
+		);
+
+		const result = await callTool(store, 'list_findings', {
+			origin: 'http://localhost:5173',
+			kind: 'accessibility',
+		});
+
+		expect(result.content[0].text).not.toBe('No hay hallazgos.');
+		expect(result.content[0].text).toContain('accessibility');
+		expect(result.content[0].text).toContain('a11y');
+		expect(result.content[0].text).toContain('layout');
+		expect(result.content[0].text).toContain('typography');
+	});
+
 	it('declares an input schema requiring an origin for every measurement tool', () => {
 		for (const name of ['list_findings', 'run_audit', 'inspect_element', 'measure_gap']) {
 			const tool = TOOLS.find((candidate: { name: string }) => candidate.name === name);

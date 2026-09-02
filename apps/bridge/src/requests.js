@@ -124,10 +124,14 @@ export const createRequestQueue = ({ maxPending = DEFAULT_MAX_PENDING } = {}) =>
 		},
 
 		/**
-		 * Resolves with the browser's answer, or null once `timeoutMs` passes with
-		 * none. Never rejects — no browser answering is an expected outcome, not a
-		 * failure, and the caller above this has to turn it into a sentence rather
-		 * than catch an exception.
+		 * Resolves with the browser's answer, or, once `timeoutMs` passes with
+		 * none, with something that says why: `null` when nothing ever claimed
+		 * the request — no tab on that origin was listening — or
+		 * `{ timedOut: true, claimed: true }` when one did and is presumably still
+		 * working (a real scan can outrun the budget). Those are different facts,
+		 * and the caller above this renders them as different sentences: one says
+		 * to open the page, the other says to wait and ask again. Never rejects —
+		 * neither outcome is a failure.
 		 */
 		await(id, timeoutMs) {
 			return new Promise((resolve) => {
@@ -151,8 +155,15 @@ export const createRequestQueue = ({ maxPending = DEFAULT_MAX_PENDING } = {}) =>
 
 				const timer = setTimeout(() => {
 					waiters.delete(id);
+					// Read before deleting: this is the only look this branch gets at
+					// whether a browser ever engaged with the request before the budget
+					// ran out. A claimed request may simply be a slow scan still
+					// running — that is not the same fact as nobody being there at all,
+					// and conflating them into one `null` is what let the caller above
+					// tell an agent to open a page someone already has open.
+					const pending = requests.get(id);
 					requests.delete(id);
-					resolve(null);
+					resolve(pending?.claimed ? { timedOut: true, claimed: true } : null);
 				}, timeoutMs);
 				// A pending answer must never be the reason the process stays alive —
 				// if everything else has finished, node should exit around this timer

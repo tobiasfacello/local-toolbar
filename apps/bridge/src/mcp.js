@@ -12,6 +12,15 @@ import { formatComment, formatFinding } from './format.js';
 
 export const PROTOCOL_VERSION = '2024-11-05';
 
+/**
+ * The finding kinds `run_audit` ever produces — mirrors `AUDIT_KINDS` in
+ * packages/core/src/bootstrap.ts. One constant behind both the schema's
+ * `enum` and `list_findings`' own validation of it, so a model that misspells
+ * one gets told by name rather than silently seeing an empty list — the two
+ * uses cannot drift apart into two different sets of valid values.
+ */
+const FINDING_KINDS = ['a11y', 'layout', 'typography'];
+
 export const TOOLS = [
 	{
 		name: 'list_comments',
@@ -77,7 +86,7 @@ export const TOOLS = [
 				},
 				kind: {
 					type: 'string',
-					enum: ['a11y', 'layout', 'typography'],
+					enum: FINDING_KINDS,
 					description: 'Restrict to one kind of finding.',
 				},
 			},
@@ -91,10 +100,12 @@ export const TOOLS = [
 			'on one origin, and return every finding it produces — missing alt text, ' +
 			'low colour contrast, off-token spacing, hardcoded font sizes and the ' +
 			'like — each with its DOM element, React component and source file and ' +
-			'line. Takes a few seconds: it hands the check to the open tab and waits ' +
-			'for it to run and answer. When no tab on that origin is open, says so by ' +
-			'name rather than failing — that means someone has to open the page, not ' +
-			'that the call should be retried.',
+			'line. Takes a few seconds, more on a large page. Two distinct short ' +
+			'answers are possible, and only one of them means retry: no tab on that ' +
+			'origin open says so by name — the page needs opening, retrying changes ' +
+			'nothing — while a tab that already claimed the request but has not ' +
+			'finished says so separately, and that one does mean wait a moment and ' +
+			'call again.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -117,8 +128,10 @@ export const TOOLS = [
 			'that has no screen to point at. Takes a CSS selector: one that matches ' +
 			'nothing, or is not valid CSS, comes back as an explanation naming it, not ' +
 			'a crash — but one that matches several elements silently reads the first, ' +
-			'so make it specific enough to pick out exactly the element you mean. When ' +
-			'no tab on that origin is open, says so by name.',
+			'so make it specific enough to pick out exactly the element you mean. No ' +
+			'tab on that origin open says so by name — open the page, retrying will ' +
+			'not help — and a tab that claimed the request but has not answered yet ' +
+			'says so separately, which does mean wait a moment and call again.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -144,8 +157,9 @@ export const TOOLS = [
 			'inspect_element reports for the first: box model, typography, colour, ' +
 			'React component and source file and line. Takes two CSS selectors, the ' +
 			'element to measure from and the one to measure the gap to, validated the ' +
-			'same way inspect_element validates its own. When no tab on that origin is ' +
-			'open, says so by name.',
+			'same way inspect_element validates its own — including the same two ' +
+			'distinct short answers when no tab is open versus one that has claimed ' +
+			'the request but not finished yet.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -194,19 +208,50 @@ export const renderFindings = (findings) => {
 };
 
 /**
- * How long to give the browser to answer before concluding nobody is
- * listening. The overlay polls for requests every two seconds (`ACK_POLL_MS`
- * in packages/core/src/comments/transport.ts) on the same timer it already
- * uses for acks, so a request filed right after one poll fires has to survive
- * to the next one, plus however long the browser takes to run it, before this
- * counts as an answer nobody sent.
+ * How long to give the browser to answer before giving up and reporting
+ * something to the agent, one way or the other.
+ *
+ * The overlay polls for requests every two seconds (`ACK_POLL_MS` in
+ * packages/core/src/comments/transport.ts), so a request filed right after one
+ * poll fires already spends up to ~2s just waiting to be claimed — before
+ * `run_audit`'s real work even starts: axe, layout, typography and fiber-tree
+ * resolution, all inside the same poll cycle. 8s left that real work as little
+ * as ~6s to finish on a non-trivial page, on a codebase this project's own
+ * findings target.
+ *
+ * Now that `queue.await`'s timeout distinguishes "claimed and still working"
+ * from "nobody home" (see `requests.js`), a run that overshoots no longer
+ * produces a wrong answer, only an honest "still working, ask again" — so the
+ * only remaining cost of raising this is one extra tool-call round trip for a
+ * slow audit, against the cost of cutting a real scan off mid-flight, which
+ * throws its work away entirely (the eventual `settleRequest` lands on a
+ * request this queue has already deleted and gets a 404 nobody can recover).
+ * 15s trades a marginally later worst-case answer for that scan finishing
+ * inside its own budget far more often.
  */
-const ANSWER_TIMEOUT_MS = 8000;
+const ANSWER_TIMEOUT_MS = 15000;
 
 const missingOrigin = () => 'Falta el origin, por ejemplo http://localhost:5173.';
 
+// Named after what was actually sent, not a generic "invalid argument": a
+// model that misspells one of three exact strings needs to see its own typo
+// and the valid set side by side, not go re-read the tool's schema to find
+// out which of the three it meant.
+const unknownKindMessage = (kind) =>
+	`kind desconocido: "${kind}". Usá uno de: ${FINDING_KINDS.join(', ')}.`;
+
 const noTabMessage = (origin) =>
 	`Ninguna pestaña en ${origin} respondió. Abrí esa página en el navegador y volvé a intentarlo.`;
+
+/**
+ * The other way a timeout can happen: a tab did claim the request — it is
+ * doing real work, not absent — and simply hasn't answered inside the budget.
+ * Telling an agent to open the page here would be false: someone already has
+ * it open. `askBrowser` is the only caller, and only reaches for this once
+ * `queue.await` has reported `claimed: true` on its own timeout.
+ */
+const stillWorkingMessage = (origin) =>
+	`La pestaña en ${origin} ya tomó esta solicitud y todavía la está procesando. Esperá un momento y volvé a preguntar.`;
 
 /**
  * The losing-daemon case: a second Claude Code session's bridge did not win
@@ -232,6 +277,10 @@ const askBrowser = async (queue, origin, kind, params) => {
 	const { id } = queue.enqueue({ origin, kind, params });
 	const result = await queue.await(id, ANSWER_TIMEOUT_MS);
 	if (result === null) return { error: noTabMessage(origin) };
+	// A real settled answer never carries `timedOut` — only `queue.await`'s own
+	// timeout branch does, and only once a browser had already claimed the
+	// request. Two distinct falsehoods this used to collapse into one.
+	if (result.timedOut) return { error: stillWorkingMessage(origin) };
 	return result;
 };
 
@@ -310,6 +359,9 @@ export const callTool = async (store, name, args = {}, queue) => {
 		}
 		case 'list_findings': {
 			if (typeof args.origin !== 'string' || !args.origin) return text(missingOrigin());
+			if (args.kind !== undefined && !FINDING_KINDS.includes(args.kind)) {
+				return text(unknownKindMessage(args.kind));
+			}
 			const cached = cachedFindings(store, args.origin);
 			if (cached === undefined) {
 				return text(`Todavía no se corrió un run_audit para ${args.origin}. Corré run_audit primero.`);

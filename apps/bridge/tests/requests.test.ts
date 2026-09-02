@@ -46,6 +46,18 @@ describe('createRequestQueue', () => {
 		expect(await queue.await(id, 10)).toBeNull();
 	});
 
+	it('distinguishes a claimed-but-unanswered request from nobody looking, once the budget runs out', async () => {
+		// A browser can claim a request and still be mid-audit — axe plus layout
+		// plus typography plus fiber resolution, all inside one poll cycle — when
+		// the timeout fires. That is not the same fact as no tab being open, and
+		// the caller above this needs to be able to tell the two apart.
+		const queue = createRequestQueue();
+		const { id } = queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+		queue.claim('http://localhost:5173');
+
+		expect(await queue.await(id, 10)).toEqual({ timedOut: true, claimed: true });
+	});
+
 	it('remembers the result if settle arrives before await is called', async () => {
 		// The real caller enqueues and awaits back to back, but nothing in the
 		// interface guarantees that order, and the browser answers on its own
