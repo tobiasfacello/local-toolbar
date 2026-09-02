@@ -121,6 +121,17 @@ export interface Measurement {
 const round = (value: number): number => Math.round(value * 10) / 10;
 
 /**
+ * Padding cannot go negative — an invalid declaration is simply ignored — so
+ * only margin ever needs this. The drawn band (`box-model.ts`'s `outward`)
+ * necessarily shows the *magnitude*, same as a positive margin would; this
+ * text is the one place precise enough to say what the band cannot: that the
+ * box overlaps a neighbour here instead of reserving space from it.
+ */
+const OVERLAP_NOTE = ' (se superpone)';
+const overlapNote = (property: string, ...values: number[]): string =>
+	property === 'margin' && values.some((value) => value < 0) ? OVERLAP_NOTE : '';
+
+/**
  * Names an edge set the way CSS shorthand does when it can, side by side when
  * it cannot.
  *
@@ -134,11 +145,12 @@ const describeEdges = (edges: EdgeSizes, property: string): string[] => {
 	const { top, right, bottom, left } = edges;
 	if (top === 0 && right === 0 && bottom === 0 && left === 0) return [];
 	if (top !== 0 && right !== 0 && top === bottom && left === right) {
-		return [top === left ? `${property} ${round(top)}px` : `${property} ${round(top)}px ${round(left)}px`];
+		const base = top === left ? `${property} ${round(top)}px` : `${property} ${round(top)}px ${round(left)}px`;
+		return [`${base}${overlapNote(property, top, left)}`];
 	}
 	return (['top', 'right', 'bottom', 'left'] as const)
 		.filter((side) => edges[side] !== 0)
-		.map((side) => `${property}-${side} ${round(edges[side])}px`);
+		.map((side) => `${property}-${side} ${round(edges[side])}px${overlapNote(property, edges[side])}`);
 };
 
 /** The five measured properties, in the order the type line reads them. */

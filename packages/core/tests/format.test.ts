@@ -263,6 +263,32 @@ describe('formatMeasurement', () => {
 		expect(text).toContain('box — 148×40, padding 12px 24px, margin-top 16px, margin-bottom 16px');
 	});
 
+	it('flags a negative margin as overlap, not reserved space', () => {
+		// The box model reports the true signed value (Task 23, Part 2) — the
+		// text output is where "this is negative" has to actually be said,
+		// since the drawn band alone cannot tell reserved space from overlap.
+		const overlapping = {
+			...box,
+			edges: { ...box.edges, margin: { top: -20, right: 0, bottom: 0, left: 0 } },
+		};
+
+		const text = formatMeasurement({
+			location,
+			box: overlapping,
+			typography: null,
+			color: null,
+			relation: null,
+		});
+
+		expect(text).toContain('margin-top -20px (se superpone)');
+	});
+
+	it('does not flag a positive margin as overlap', () => {
+		const text = formatMeasurement({ location, box, typography: null, color: null, relation: null });
+
+		expect(text).not.toContain('se superpone');
+	});
+
 	it('names the token behind a typographic value', () => {
 		const typography = {
 			fontFamily: { value: 'Inter', via: null, matches: null },
