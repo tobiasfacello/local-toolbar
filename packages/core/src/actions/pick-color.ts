@@ -27,10 +27,13 @@ type EyeDropperWindow = Window & { EyeDropper?: new () => EyeDropperLike };
  * the palette is what tells the user why, so a button that would otherwise
  * do nothing silently gets a reason instead.
  *
- * A cancelled pick rejects the same promise with `AbortError`. That is the
- * user changing their mind, not a failure, and `open()` gives no way to tell
- * it apart from any other rejection — so nothing here tries to; both answer
- * null the same way `captureElement` answers null for "no channel available".
+ * A cancelled pick rejects the same promise with a `DOMException` named
+ * `AbortError`. That is the user changing their mind, not a failure — but
+ * nothing here branches on the name to treat it specially, on purpose: every
+ * rejection this can produce, cancel included, means the same thing to a
+ * caller that only ever asks "did I get a colour", so a blanket catch answers
+ * null for all of them, the same way `captureElement` answers null for "no
+ * channel available" regardless of which one failed.
  */
 export const pickColor = async (
 	format: ColorFormat,

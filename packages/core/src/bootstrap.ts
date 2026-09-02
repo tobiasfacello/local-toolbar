@@ -441,6 +441,27 @@ const mountUi = (options: MountOptions): (() => void) => {
 	let regionClickPending = false;
 
 	/**
+	 * Abandons a region-capture gesture outright: the drag rect disappears, the
+	 * mode disarms, and nothing is left pending for `onClick` to suppress.
+	 *
+	 * Not `resetRegionDrag` on its own — that one is also called mid-gesture
+	 * by `onRegionPointerUp`, which needs `capturingRegion` and
+	 * `regionClickPending` to survive it a moment longer (the one-shot disarm
+	 * and the trailing click both still have to happen). A blur is different:
+	 * it is the end of the gesture with nothing left to happen afterwards — no
+	 * pointerup is coming, so no click is either — which is exactly why
+	 * leaving `capturingRegion` armed here was the bug: unlike guiding, whose
+	 * persistent mode flag has no reason to change on a blur, this one is
+	 * one-shot and was left stuck on with no pointer gesture left that could
+	 * ever turn it back off, and with no visual sign it was even on.
+	 */
+	const abandonRegionCapture = (): void => {
+		resetRegionDrag();
+		store.setCapturingRegion(false);
+		regionClickPending = false;
+	};
+
+	/**
 	 * Turns a dragged rect into the document-space one `captureRegion` expects
 	 * and hands the result to the clipboard.
 	 *
@@ -646,16 +667,17 @@ const mountUi = (options: MountOptions): (() => void) => {
 	 * the one real reference point available, the same live state `T` already
 	 * reads through `sampleColor`. Without it a pick is just a hex string on
 	 * the clipboard; with it, it is one an agent can reason about the same way
-	 * the inspect panel already does.
+	 * the inspect panel already does — the enriched line is deliberately the
+	 * same shape `formatMeasurement`'s own `color — fg sobre bg (ratio:1)` line
+	 * uses, so an agent that already parses one recognises the other.
 	 */
 	const pickColorAction = async (): Promise<void> => {
 		const value = await pickColor('hex');
 		if (!value) return;
 		const hovered = store.hovered();
 		const background = hovered?.isConnected ? sampleColor(hovered).background : null;
-		const text = background
-			? `${value} — contraste ${Math.round(contrastRatio(value, background) * 100) / 100}:1 sobre ${background}`
-			: value;
+		const ratio = background ? Math.round(contrastRatio(value, background) * 100) / 100 : null;
+		const text = background && ratio !== null ? `color — ${value} sobre ${background} (${ratio}:1)` : value;
 		void navigator.clipboard?.writeText(text).catch(() => {
 			console.info(`[local-toolbar] ${text}`);
 		});
@@ -688,8 +710,8 @@ const mountUi = (options: MountOptions): (() => void) => {
 		resetGuideDrag();
 		// Same reasoning, for the same kind of gesture: `setActive(false)` already
 		// turns `capturingRegion` off, but a drag already in flight needs its own
-		// local state cleared too.
-		resetRegionDrag();
+		// local state — and any pending click suppression — cleared too.
+		abandonRegionCapture();
 	};
 
 	const announce = (message: string): void => {
@@ -1219,10 +1241,11 @@ const mountUi = (options: MountOptions): (() => void) => {
 	document.addEventListener('pointerdown', onRegionPointerDown);
 	document.addEventListener('pointermove', onRegionPointerMove);
 	document.addEventListener('pointerup', onRegionPointerUp);
-	// Same reasoning as the guide drag's own blur listener: a capture drag
-	// interrupted by losing window focus otherwise never sees the `pointerup`
-	// that would end it, and is left armed for whatever drag happens next.
-	window.addEventListener('blur', resetRegionDrag);
+	// Unlike the guide drag's own blur listener, this cannot be `resetRegionDrag`
+	// alone: a capture drag interrupted by losing window focus never sees the
+	// `pointerup` that would otherwise disarm `capturingRegion` and clear
+	// `regionClickPending` — see `abandonRegionCapture`'s own comment.
+	window.addEventListener('blur', abandonRegionCapture);
 
 	let disposeView = () => {};
 	createRoot((dispose) => {
@@ -1356,7 +1379,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 		document.removeEventListener('pointerdown', onRegionPointerDown);
 		document.removeEventListener('pointermove', onRegionPointerMove);
 		document.removeEventListener('pointerup', onRegionPointerUp);
-		window.removeEventListener('blur', resetRegionDrag);
+		window.removeEventListener('blur', abandonRegionCapture);
 		resolver.cancel();
 		freeze.release();
 		setCommenting(false);

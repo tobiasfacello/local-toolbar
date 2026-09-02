@@ -703,6 +703,52 @@ describe('mountOverlay', () => {
 		expect(next.defaultPrevented).toBe(false);
 	});
 
+	it('does not leave capture mode armed after a blur strands a drag mid-gesture', () => {
+		// The pointerup that would normally disarm `capturingRegion` never
+		// comes when the pointer is released outside the browser window — a
+		// `blur` is all this document ever sees. Unlike the guide drag's own
+		// blur listener, which only ever needed to drop the in-flight gesture
+		// because guiding's mode flag is meant to survive a blur, region
+		// capture is one-shot: leaving the flag armed here means no pointer
+		// gesture left on the page could ever turn it back off again.
+		mount();
+		press('a', { altKey: true });
+		press('s');
+
+		document.dispatchEvent(pointer('pointerdown', 10, 10));
+		document.dispatchEvent(pointer('pointermove', 90, 90));
+		window.dispatchEvent(new Event('blur'));
+
+		const next = pointer('pointerdown', 10, 10);
+		document.dispatchEvent(next);
+		expect(next.defaultPrevented).toBe(false);
+	});
+
+	it('does not leave a click silently swallowed after a blur strands a drag mid-gesture', () => {
+		// `regionClickPending` is the flag `onClick` checks to swallow the click
+		// a completed drag ends with — see the "swallows the click" test below.
+		// A blur is not a completed drag: no pointerup, no click, ever follows
+		// this specific gesture. Left set, it would eat the very next unrelated
+		// click on the page instead, with nothing on screen to explain why.
+		mount();
+		press('a', { altKey: true });
+		press('s');
+
+		document.dispatchEvent(pointer('pointerdown', 10, 10));
+		document.dispatchEvent(pointer('pointermove', 90, 90));
+		window.dispatchEvent(new Event('blur'));
+
+		const click = new MouseEvent('click', {
+			clientX: 90,
+			clientY: 90,
+			bubbles: true,
+			cancelable: true,
+		});
+		document.dispatchEvent(click);
+
+		expect(click.defaultPrevented).toBe(true);
+	});
+
 	it('swallows the click a region-capture drag ends with, instead of also opening or selecting whatever was under it', () => {
 		// `capturingRegion` is already back off by the time this click fires —
 		// one-shot, unlike guiding — so this is the one case in the whole file
@@ -791,6 +837,61 @@ describe('mountOverlay', () => {
 		const event = new KeyboardEvent('keydown', { key: 'p', bubbles: true, cancelable: true });
 		input.dispatchEvent(event);
 		expect(event.defaultPrevented).toBe(false);
+	});
+
+	it('copies a bare pick with P when nothing is hovered to check contrast against', async () => {
+		// jsdom ships no EyeDropper of its own, so this is the only way to reach
+		// pickColorAction's clipboard write at all.
+		vi.stubGlobal(
+			'EyeDropper',
+			class {
+				open = vi.fn().mockResolvedValue({ sRGBHex: '#c5c7bc' });
+			},
+		);
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+		mount();
+		press('p');
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		expect(writeText).toHaveBeenCalledWith('#c5c7bc');
+	});
+
+	it('enriches the pick with contrast against whatever is hovered — the design decision the report describes', async () => {
+		vi.stubGlobal(
+			'EyeDropper',
+			class {
+				open = vi.fn().mockResolvedValue({ sRGBHex: '#c5c7bc' });
+			},
+		);
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+		mount();
+		press('a', { altKey: true });
+
+		const hovered = document.createElement('div');
+		hovered.style.backgroundColor = '#000000';
+		document.body.append(hovered);
+		Object.defineProperty(document, 'elementsFromPoint', {
+			value: () => [hovered],
+			configurable: true,
+			writable: true,
+		});
+		document.dispatchEvent(new MouseEvent('pointermove', { clientX: 10, clientY: 10 }));
+
+		press('p');
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		// Not pinning the exact ratio: that would mean hand-computing WCAG
+		// maths this test has no business duplicating. What it proves is that
+		// the hovered element's own background genuinely reached the clipboard
+		// text, not a hardcoded or bare string — in the same shape
+		// `formatMeasurement`'s own `color — fg sobre bg (ratio:1)` line uses.
+		expect(writeText).toHaveBeenCalledTimes(1);
+		const [copied] = writeText.mock.calls[0] as [string];
+		expect(copied).toMatch(/^color — #c5c7bc sobre #000000 \(\d+(\.\d+)?:1\)$/);
 	});
 });
 
