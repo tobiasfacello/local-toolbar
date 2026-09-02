@@ -9,6 +9,7 @@ import { openInEditor } from './actions/open-file.js';
 import { pickColor } from './actions/pick-color.js';
 import { createComment, documentRect } from './comments/create.js';
 import { createPersistence } from './comments/persistence.js';
+import { executeRequest, type RequestHandlers } from './comments/requests.js';
 import { createCommentSession } from './comments/session.js';
 import type { Attachment, CommentRect } from './comments/types.js';
 import { createCommentStore, type CommentStore } from './comments/store.js';
@@ -19,9 +20,10 @@ import { loadAxe } from './diagnostics/axe-loader.js';
 import { createLayoutTool } from './diagnostics/layout.js';
 import { resolveFindings } from './diagnostics/resolve.js';
 import { createFindingsStore } from './diagnostics/store.js';
-import type { FindingKind } from './diagnostics/types.js';
+import type { Finding, FindingKind } from './diagnostics/types.js';
 import { createTypographyTool } from './diagnostics/typography-audit.js';
 import { createContextResolver, resolveContext } from './engine/context.js';
+import type { LocationParts } from './engine/format.js';
 import { pageElements } from './engine/page-elements.js';
 import {
 	fiberForElement,
@@ -32,7 +34,7 @@ import {
 } from './engine/fiber.js';
 import { hitTest } from './engine/hit-test.js';
 import { createTreeCursor } from './engine/tree-cursor.js';
-import type { SourceLocation } from './engine/types.js';
+import type { ResolvedContext, SourceLocation } from './engine/types.js';
 import {
 	createOpenGraphTool,
 	readCard,
@@ -212,7 +214,18 @@ const mountUi = (options: MountOptions): (() => void) => {
 	// Late-bound on purpose: the transport reports back what the agent resolved,
 	// and the store is what applies it, so each needs the other.
 	let commentsRef: CommentStore | null = null;
-	const transport = createAgentTransport((ids) => commentsRef?.resolveMany(ids, Date.now()));
+	// Late-bound for the same reason, one step further removed: executing a
+	// request needs the audit machinery and the fiber resolver, both defined
+	// further down this function, and the transport that carries them has to
+	// exist before either does.
+	let requestHandlers: RequestHandlers | null = null;
+	const transport = createAgentTransport(
+		(ids) => commentsRef?.resolveMany(ids, Date.now()),
+		(request) =>
+			requestHandlers
+				? executeRequest(request, requestHandlers)
+				: Promise.resolve({ error: 'El overlay todavía se está iniciando.' }),
+	);
 	const comments = createCommentStore(createPersistence(), transport);
 	commentsRef = comments;
 	const session = createCommentSession();
@@ -593,7 +606,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 	 * Resolution is what makes the result worth more than what axe alone
 	 * produces: axe reports the markup, we report where it was written.
 	 */
-	const runAudit = async (): Promise<void> => {
+	const runAudit = async (): Promise<Finding[]> => {
 		try {
 			await a11y.start((batch) => findings.merge(batch));
 		} catch (error) {
@@ -614,11 +627,46 @@ const mountUi = (options: MountOptions): (() => void) => {
 			(element) => resolveContext(element, resolverDeps),
 			(id, context) => findings.attachContext(id, context),
 		);
-		const total = findings.findings().filter((finding) => AUDIT_KINDS.includes(finding.kind)).length;
+		const matched = findings.findings().filter((finding) => AUDIT_KINDS.includes(finding.kind));
 		console.info(
-			`[local-toolbar] audit: ${total} issue${total === 1 ? '' : 's'}` +
-				`${total > 0 ? ' — press ⌘⇧C to copy them with their source locations' : ''}`,
+			`[local-toolbar] audit: ${matched.length} issue${matched.length === 1 ? '' : 's'}` +
+				`${matched.length > 0 ? ' — press ⌘⇧C to copy them with their source locations' : ''}`,
 		);
+		return matched;
+	};
+
+	/** The fields of a `ResolvedContext` that survive to the agent — never `element` or `stack`. */
+	const toLocationParts = (context: ResolvedContext): LocationParts => ({
+		preview: context.preview,
+		componentName: context.componentName,
+		source: context.source,
+		listItemKey: context.listItemKey,
+	});
+
+	/**
+	 * What a `Finding` becomes on the wire to the agent daemon.
+	 *
+	 * `element` and `context.element` are live DOM nodes — `JSON.stringify` drops
+	 * them silently rather than erroring, so forwarding a `Finding` whole would
+	 * leave the agent an empty object where the element used to be. `data` and
+	 * `magnitude` are dropped for a different reason: they exist for the panel's
+	 * own sorting and tool-specific rendering, and an agent that already has
+	 * `kind`, `title`, `detail` and a location has nothing left to do with them.
+	 */
+	const toAgentFinding = (finding: Finding) => ({
+		id: finding.id,
+		kind: finding.kind,
+		title: finding.title,
+		detail: finding.detail,
+		severity: finding.severity,
+		location: finding.context
+			? toLocationParts(finding.context)
+			: ({ preview: finding.preview, componentName: null, source: null, listItemKey: null } satisfies LocationParts),
+	});
+
+	requestHandlers = {
+		runAudit: async () => (await runAudit()).map(toAgentFinding),
+		resolveLocation: (element) => resolveContext(element, resolverDeps).then(toLocationParts),
 	};
 
 	/**

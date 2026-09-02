@@ -1,8 +1,11 @@
 import { requestViaBridge } from '../bridge.js';
+import type { AgentRequest } from './requests.js';
 import type { Comment, CommentRect } from './types.js';
 
 const SYNC = 'local-toolbar:agent-sync';
 const ACKS = 'local-toolbar:agent-acks';
+const REQUESTS = 'local-toolbar:agent-requests';
+const RESULTS = 'local-toolbar:agent-results';
 const CAPTURE = 'local-toolbar:capture';
 
 /** Where the agent daemon listens. Loopback only: nothing here should be remote. */
@@ -40,6 +43,10 @@ interface AckReply {
 	ids?: string[];
 }
 
+interface RequestsReply {
+	requests?: AgentRequest[];
+}
+
 /**
  * Called with the ids the agent resolved on its side.
  *
@@ -49,6 +56,18 @@ interface AckReply {
  * it, the next push would resurrect the comment it just finished.
  */
 export type AckHandler = (ids: string[]) => void;
+
+/**
+ * Answers one request the agent queued.
+ *
+ * Handed in rather than imported: turning a request into a result touches the
+ * DOM, the fiber tree and the findings store, none of which this file knows
+ * about — that is `comments/requests.ts`'s `executeRequest`, wired in by
+ * `bootstrap.ts` once the overlay it needs exists. This file's job stays
+ * exactly what it already was for acks — reach the daemon, by whichever route
+ * is open, on the schedule that already runs.
+ */
+export type RequestHandler = (request: AgentRequest) => Promise<unknown>;
 
 /**
  * Below the daemon's 8 MB body limit, with room for the JSON around the images.
@@ -138,7 +157,10 @@ const groupByOrigin = (comments: Comment[]): Map<string, Comment[]> => {
  * started daemon receives, and a delta against a state it never had would leave
  * it permanently wrong.
  */
-export const createAgentTransport = (onAck: AckHandler = () => {}) => {
+export const createAgentTransport = (
+	onAck: AckHandler = () => {},
+	onRequest: RequestHandler = () => Promise.resolve(null),
+) => {
 	let reachable = false;
 	/** The set waiting to go out. Null once everything has been delivered. */
 	let pending: Comment[] | null = null;
@@ -178,7 +200,60 @@ export const createAgentTransport = (onAck: AckHandler = () => {}) => {
 	};
 
 	/**
-	 * One round of asking, across the origins the daemon is holding for us.
+	 * Asks one origin's worth of queued requests, by whichever route is open.
+	 *
+	 * Same two routes as `askAcks`, in the same order and for the same reasons:
+	 * the extension relays when it is there, the npm path reaches loopback from
+	 * the page directly.
+	 */
+	const claimRequests = async (origin: string): Promise<AgentRequest[]> => {
+		try {
+			return (await requestViaBridge<RequestsReply>(REQUESTS, { origin }))?.requests ?? [];
+		} catch {
+			// No extension relaying for this page.
+		}
+		try {
+			const response = await fetch(
+				`${DAEMON_ORIGIN}/requests?origin=${encodeURIComponent(origin)}`,
+			);
+			if (!response.ok) return [];
+			return ((await response.json()) as RequestsReply).requests ?? [];
+		} catch {
+			return [];
+		}
+	};
+
+	/**
+	 * Hands the daemon the answer to one request, so the agent's `await` on the
+	 * other end can stop waiting on it.
+	 *
+	 * Silent on failure like every other leg of this poll: the daemon can vanish
+	 * between claiming a request and this call landing (the user closed the
+	 * terminal mid-poll), and there is nothing this page can do about that beyond
+	 * letting the agent's own timeout — which exists for exactly this — take
+	 * over instead.
+	 */
+	const settleRequest = async (id: string, result: unknown): Promise<void> => {
+		try {
+			await requestViaBridge(RESULTS, { id, result });
+			return;
+		} catch {
+			// No extension relaying for this page.
+		}
+		try {
+			await fetch(`${DAEMON_ORIGIN}/results`, {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ id, result }),
+			});
+		} catch {
+			// See above.
+		}
+	};
+
+	/**
+	 * One round of asking, across the origins the daemon is holding for us —
+	 * both what the agent resolved and what it is asking the browser to do.
 	 *
 	 * `held` is the guard that keeps this honest. A page with nothing on the
 	 * daemon has nothing to be told, so it asks nothing — otherwise every dev page
@@ -193,6 +268,15 @@ export const createAgentTransport = (onAck: AckHandler = () => {}) => {
 		for (const origin of held) {
 			const ids = await askAcks(origin);
 			if (ids.length > 0) onAck(ids);
+
+			// Executed and settled one at a time rather than in parallel: a request
+			// runs real DOM work (`readBoxModel`, an audit) against the same page
+			// this poll itself has to keep sharing the main thread with, and there
+			// is rarely more than one in flight for a single developer's tab anyway.
+			for (const request of await claimRequests(origin)) {
+				const result = await onRequest(request);
+				await settleRequest(request.id, result);
+			}
 		}
 	};
 

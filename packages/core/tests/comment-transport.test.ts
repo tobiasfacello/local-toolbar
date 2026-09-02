@@ -4,6 +4,7 @@ import {
 	MAX_SYNC_BYTES,
 	trimForSync,
 } from '../src/comments/transport.js';
+import type { AgentRequest } from '../src/comments/requests.js';
 import type { Comment } from '../src/comments/types.js';
 
 const comment = (id: string, url: string): Comment => ({
@@ -33,26 +34,40 @@ let pushes: Push[] = [];
 let listening = false;
 /** What the daemon answers with, so the ack path can be exercised. */
 let reply: unknown = {};
-/** Every GET /acks the transport made, in order. */
+/** Every GET /acks or GET /requests the transport made, in order. */
 let asked: string[] = [];
 /** What GET /acks answers with. */
 let acks: string[] = [];
+/** What GET /requests answers with. */
+let claimed: AgentRequest[] = [];
+/** Every PUT /results the transport made, in order, already parsed. */
+let settled: Array<{ id: string; result: unknown }> = [];
 
 beforeEach(() => {
 	vi.useFakeTimers();
 	pushes = [];
 	asked = [];
 	acks = [];
+	claimed = [];
+	settled = [];
 	listening = false;
 	reply = {};
 	vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
 		if (!listening) return Promise.reject(new TypeError('Failed to fetch'));
-		if (init?.method !== 'PUT') {
-			asked.push(String(url));
-			return Promise.resolve({ ok: true, json: async () => ({ ids: acks }) } as Response);
+		const path = new URL(String(url)).pathname;
+		if (init?.method === 'PUT' && path === '/results') {
+			settled.push(JSON.parse(String(init.body)) as { id: string; result: unknown });
+			return Promise.resolve({ ok: true, json: async () => ({ ok: true }) } as Response);
 		}
-		pushes.push(JSON.parse(String(init.body)) as Push);
-		return Promise.resolve({ ok: true, json: async () => reply } as Response);
+		if (init?.method === 'PUT') {
+			pushes.push(JSON.parse(String(init.body)) as Push);
+			return Promise.resolve({ ok: true, json: async () => reply } as Response);
+		}
+		asked.push(String(url));
+		if (path === '/requests') {
+			return Promise.resolve({ ok: true, json: async () => ({ requests: claimed }) } as Response);
+		}
+		return Promise.resolve({ ok: true, json: async () => ({ ids: acks }) } as Response);
 	});
 });
 
@@ -250,7 +265,12 @@ describe('learning about a resolution without a reload', () => {
 
 		await vi.advanceTimersByTimeAsync(2000);
 
-		expect(asked).toEqual(['http://127.0.0.1:7331/acks?origin=http%3A%2F%2Flocalhost%3A8000']);
+		// Both GETs carry the same origin: acks and queued requests are two
+		// questions on the same round, not two separate schedules.
+		expect(asked).toEqual([
+			'http://127.0.0.1:7331/acks?origin=http%3A%2F%2Flocalhost%3A8000',
+			'http://127.0.0.1:7331/requests?origin=http%3A%2F%2Flocalhost%3A8000',
+		]);
 	});
 
 	it('says nothing when the daemon holds nothing for this page', async () => {
@@ -285,6 +305,68 @@ describe('learning about a resolution without a reload', () => {
 		await vi.advanceTimersByTimeAsync(6000);
 
 		expect(asked).toEqual([]);
+	});
+});
+
+describe('answering requests the agent queued', () => {
+	/** Puts an origin on the daemon, which is what gives the page something to be asked about. */
+	const handOver = async (transport: { sync: (comments: Comment[]) => void }) => {
+		listening = true;
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+	};
+
+	it('claims a queued request, executes it, and reports the answer back', async () => {
+		const onRequest = vi.fn().mockResolvedValue({ findings: [] });
+		const transport = createAgentTransport(undefined, onRequest);
+		await handOver(transport);
+
+		claimed = [{ id: 'r1', kind: 'audit', params: {} }];
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(onRequest).toHaveBeenCalledWith({ id: 'r1', kind: 'audit', params: {} });
+		expect(settled).toEqual([{ id: 'r1', result: { findings: [] } }]);
+	});
+
+	it('executes nothing when the daemon has nothing queued', async () => {
+		const onRequest = vi.fn();
+		const transport = createAgentTransport(undefined, onRequest);
+		await handOver(transport);
+
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(onRequest).not.toHaveBeenCalled();
+		expect(settled).toEqual([]);
+	});
+
+	it('settles every request claimed in the same round, one at a time', async () => {
+		const onRequest = vi.fn(async (request: AgentRequest) => `done ${request.id}`);
+		const transport = createAgentTransport(undefined, onRequest);
+		await handOver(transport);
+
+		claimed = [
+			{ id: 'r1', kind: 'audit', params: {} },
+			{ id: 'r2', kind: 'inspect', params: {} },
+		];
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(settled).toEqual([
+			{ id: 'r1', result: 'done r1' },
+			{ id: 'r2', result: 'done r2' },
+		]);
+	});
+
+	it('answers null when no executor is wired, rather than leaving the request unsettled', async () => {
+		// `bootstrap.ts` always wires one, but a caller that only cares about acks
+		// — every test above this describe block — must not have to supply a
+		// second argument, and the daemon still deserves an answer either way.
+		const transport = createAgentTransport();
+		await handOver(transport);
+
+		claimed = [{ id: 'r1', kind: 'audit', params: {} }];
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(settled).toEqual([{ id: 'r1', result: null }]);
 	});
 });
 
