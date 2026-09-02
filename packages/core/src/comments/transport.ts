@@ -332,43 +332,50 @@ export const createAgentTransport = (
 		if (held.size === 0 && !reachable && Date.now() < nextProbeAt) return;
 
 		polling = true;
-
-		if (held.size === 0 && !reachable) {
-			reachable = await probeHealth();
-			if (!reachable) {
-				probeDelay = Math.min(probeDelay * 2, RETRY_MAX_MS);
-				nextProbeAt = Date.now() + probeDelay;
-				polling = false;
-				return;
+		// `onAck` and `onRequest` are caller-supplied, and everything below awaits
+		// one or the other. Neither throws today — `executeRequest` always
+		// resolves by construction, `resolveMany` is plain synchronous store
+		// logic — but if either ever does, the bare assignments this replaced
+		// would leave `polling` stuck true and silently disable every poll,
+		// comment acks included, for the rest of the tab's life.
+		try {
+			if (held.size === 0 && !reachable) {
+				reachable = await probeHealth();
+				if (!reachable) {
+					probeDelay = Math.min(probeDelay * 2, RETRY_MAX_MS);
+					nextProbeAt = Date.now() + probeDelay;
+					return;
+				}
+				probeDelay = RETRY_BASE_MS;
 			}
-			probeDelay = RETRY_BASE_MS;
-		}
 
-		// `held` already names every origin a comment push actually landed for —
-		// including origins that are not this page's own, since one tab's extension
-		// storage can carry comments left on another port (see `originOf` above).
-		// Reachability alone says nothing about which of those the daemon is
-		// holding anything for, but it says one thing for certain: this page's own
-		// origin is worth asking about, since it is the one the user is looking at
-		// and the one a fresh request is most likely queued against. Falling back
-		// to it only when `held` is empty — rather than always adding it — keeps a
-		// page that already has real held origins asking about exactly those.
-		const origins = held.size > 0 ? held : new Set([location.origin]);
+			// `held` already names every origin a comment push actually landed for —
+			// including origins that are not this page's own, since one tab's extension
+			// storage can carry comments left on another port (see `originOf` above).
+			// Reachability alone says nothing about which of those the daemon is
+			// holding anything for, but it says one thing for certain: this page's own
+			// origin is worth asking about, since it is the one the user is looking at
+			// and the one a fresh request is most likely queued against. Falling back
+			// to it only when `held` is empty — rather than always adding it — keeps a
+			// page that already has real held origins asking about exactly those.
+			const origins = held.size > 0 ? held : new Set([location.origin]);
 
-		for (const origin of origins) {
-			const ids = await askAcks(origin);
-			if (ids.length > 0) onAck(ids);
+			for (const origin of origins) {
+				const ids = await askAcks(origin);
+				if (ids.length > 0) onAck(ids);
 
-			// Executed and settled one at a time rather than in parallel: a request
-			// runs real DOM work (`readBoxModel`, an audit) against the same page
-			// this poll itself has to keep sharing the main thread with, and there
-			// is rarely more than one in flight for a single developer's tab anyway.
-			for (const request of await claimRequests(origin)) {
-				const result = await onRequest(request);
-				await settleRequest(request.id, result);
+				// Executed and settled one at a time rather than in parallel: a request
+				// runs real DOM work (`readBoxModel`, an audit) against the same page
+				// this poll itself has to keep sharing the main thread with, and there
+				// is rarely more than one in flight for a single developer's tab anyway.
+				for (const request of await claimRequests(origin)) {
+					const result = await onRequest(request);
+					await settleRequest(request.id, result);
+				}
 			}
+		} finally {
+			polling = false;
 		}
-		polling = false;
 	};
 
 	const deliver = async (origin: string, comments: Comment[]): Promise<boolean> => {

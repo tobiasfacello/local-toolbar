@@ -39,6 +39,8 @@ export interface CommandDeps {
 	toggleInspector: () => void;
 	inspectorActive: () => boolean;
 	toggleFreeze: () => void;
+	/** What `T` runs: opens the box-model/typography/color panel for whatever is hovered, or closes it on a second press. */
+	toggleInspectPanel: () => void;
 	toggleMeasure: () => void;
 	measuring: () => boolean;
 	toggleRulers: () => void;
@@ -145,6 +147,19 @@ export const createCommands = (deps: CommandDeps): Command[] => [
 		enabled: deps.inspectorActive,
 		disabledReason: 'Necesita el inspector encendido',
 		run: deps.toggleFreeze,
+	},
+	{
+		id: 'inspect-panel',
+		title: 'Panel de inspección',
+		aliases: ['tamaño', 'tipografía', 'color', 'contraste', 'box model'],
+		section: 'inspección',
+		icon: 'ruler',
+		shortcut: 'T',
+		quick: false,
+		// Same reasoning as freeze: nothing to inspect until the inspector is on.
+		enabled: deps.inspectorActive,
+		disabledReason: 'Necesita el inspector encendido',
+		run: deps.toggleInspectPanel,
 	},
 	{
 		id: 'open-editor',

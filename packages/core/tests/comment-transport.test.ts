@@ -595,6 +595,67 @@ describe('not starting a second round while one is still in flight', () => {
 	});
 });
 
+/**
+ * Restores whatever `unhandledRejection` listeners were already registered
+ * (Vitest installs its own, to fail a run over one) once `run` settles.
+ *
+ * `onAck` and `onRequest` are caller-supplied and, today, never throw — but
+ * proving `pollAcks` recovers when one does necessarily means making one
+ * throw, and `setInterval(() => void pollAcks(), ...)` discards that promise
+ * by design, exactly as it does when nothing throws. Without lifting Vitest's
+ * own listener out of the way for that one window, this test's rejection
+ * would still report as a run-failing "unhandled error" alongside the passing
+ * assertion that is the actual point of the test.
+ */
+const withSuppressedRejections = async (run: () => Promise<void>): Promise<void> => {
+	const existing = process.listeners('unhandledRejection');
+	process.removeAllListeners('unhandledRejection');
+	process.on('unhandledRejection', () => {});
+	try {
+		await run();
+	} finally {
+		process.removeAllListeners('unhandledRejection');
+		for (const listener of existing) process.on('unhandledRejection', listener as NodeJS.UnhandledRejectionListener);
+	}
+};
+
+describe('keeping a caller-supplied callback from stranding the poll', () => {
+	it('resets `polling` after onAck throws, so the very next tick still runs', () =>
+		withSuppressedRejections(async () => {
+			// Dormant today — `resolveMany` is plain synchronous store logic — but a
+			// `polling` flag stuck true after any future exception would silently
+			// disable every poll for the rest of the tab's life, acks included.
+			listening = true;
+			const onAck = vi.fn(() => {
+				throw new Error('boom');
+			});
+			const transport = createAgentTransport(onAck);
+			transport.sync([comment('a', 'http://localhost:8000/')]);
+			await settle();
+
+			acks = ['a'];
+			await vi.advanceTimersByTimeAsync(2000);
+			await vi.advanceTimersByTimeAsync(2000);
+
+			expect(onAck).toHaveBeenCalledTimes(2);
+		}));
+
+	it('resets `polling` after onRequest throws, so the very next tick still runs', () =>
+		withSuppressedRejections(async () => {
+			listening = true;
+			const onRequest = vi.fn().mockRejectedValue(new Error('boom'));
+			const transport = createAgentTransport(undefined, onRequest);
+			transport.sync([comment('a', 'http://localhost:8000/')]);
+			await settle();
+
+			claimed = [{ id: 'r1', kind: 'audit', params: {} }];
+			await vi.advanceTimersByTimeAsync(2000);
+			await vi.advanceTimersByTimeAsync(2000);
+
+			expect(onRequest).toHaveBeenCalledTimes(2);
+		}));
+});
+
 describe('pushing more than the daemon accepts', () => {
 	const heavy = (id: string, createdAt: number, dataLength: number): Comment => ({
 		...comment(id, 'http://localhost:8000/'),

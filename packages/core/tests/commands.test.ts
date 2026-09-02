@@ -12,6 +12,7 @@ const stubDeps = (overrides: Partial<CommandDeps> = {}): CommandDeps => ({
 	toggleInspector: vi.fn(),
 	inspectorActive: () => false,
 	toggleFreeze: vi.fn(),
+	toggleInspectPanel: vi.fn(),
 	toggleMeasure: () => {},
 	measuring: () => false,
 	toggleRulers: vi.fn(),
@@ -174,6 +175,27 @@ describe('createCommands', () => {
 		const deps = stubDeps({ toggleMeasure });
 		createCommands(deps).find((c) => c.id === 'measure')?.run();
 		expect(toggleMeasure).toHaveBeenCalledTimes(1);
+	});
+
+	// `T` is in `SHORTCUTS` and the README but was missing from the palette —
+	// every other instrument (G, R, X, S, P) already has a row here.
+	it('offers the inspect panel on T, gated on the inspector like measure', () => {
+		const disabled = createCommands(stubDeps()).find((c) => c.id === 'inspect-panel');
+		expect(disabled?.section).toBe('inspección');
+		expect(disabled?.shortcut).toBe('T');
+		expect(disabled?.enabled()).toBe(false);
+
+		const enabled = createCommands(stubDeps({ inspectorActive: () => true })).find(
+			(c) => c.id === 'inspect-panel',
+		);
+		expect(enabled?.enabled()).toBe(true);
+	});
+
+	it('runs toggleInspectPanel for the inspect panel command', () => {
+		const toggleInspectPanel = vi.fn();
+		const deps = stubDeps({ toggleInspectPanel });
+		createCommands(deps).find((c) => c.id === 'inspect-panel')?.run();
+		expect(toggleInspectPanel).toHaveBeenCalledTimes(1);
 	});
 
 	it('offers rulers in the medición section on R, gated on the inspector like measure', () => {

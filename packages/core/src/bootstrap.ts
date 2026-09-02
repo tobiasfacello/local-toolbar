@@ -888,6 +888,25 @@ const mountUi = (options: MountOptions): (() => void) => {
 			if (next) freeze.engage();
 			else freeze.release();
 		},
+		/**
+		 * What both `T` and its palette row run.
+		 *
+		 * Toggles exactly like `O` does for open-graph: a second press is the
+		 * obvious way to close it, and a shortcut that only opens is a papercut
+		 * hit on every single use.
+		 */
+		toggleInspect: (): void => {
+			if (panel() === 'inspect') {
+				setPanel('none');
+				return;
+			}
+			// Nothing to inspect without a target — silently does nothing rather
+			// than opening a panel with no numbers in it.
+			const hovered = store.hovered();
+			if (!hovered) return;
+			setInspectReading(inspectElement(hovered));
+			setPanel('inspect');
+		},
 		toggleMeasure: (): void => {
 			store.setMeasuring(!store.measuring());
 		},
@@ -927,6 +946,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 		toggleInspector: actions.toggleInspector,
 		inspectorActive: store.active,
 		toggleFreeze: actions.toggleFreeze,
+		toggleInspectPanel: actions.toggleInspect,
 		toggleMeasure: actions.toggleMeasure,
 		measuring: store.measuring,
 		toggleRulers: actions.toggleRulers,
@@ -1159,9 +1179,14 @@ const mountUi = (options: MountOptions): (() => void) => {
 
 		switch (event.key) {
 			case 'Escape': {
-				store.setActive(false);
-				resolver.cancel();
-				freeze.release();
+				// Not the bare `store.setActive(false)` this used to be: that clears
+				// `capturingRegion` through the store's own cascade but stops there,
+				// leaving a region-capture drag mid-gesture exactly as a completed
+				// one would — drag rect still painted, `regionClickPending` still
+				// set to swallow the next click — because both live outside the
+				// store (see `abandonRegionCapture`'s own comment). `standDown`
+				// already exists to close every one of these loose ends at once.
+				standDown();
 				return;
 			}
 			case 'ArrowUp': {
@@ -1228,19 +1253,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 			case 't':
 			case 'T': {
 				event.preventDefault();
-				// Toggles exactly like `O` does for open-graph: a second press is the
-				// obvious way to close it, and a shortcut that only opens is a papercut
-				// hit on every single use.
-				if (panel() === 'inspect') {
-					setPanel('none');
-					return;
-				}
-				// Nothing to inspect without a target — silently does nothing rather
-				// than opening a panel with no numbers in it.
-				const hovered = store.hovered();
-				if (!hovered) return;
-				setInspectReading(inspectElement(hovered));
-				setPanel('inspect');
+				actions.toggleInspect();
 				return;
 			}
 			default:

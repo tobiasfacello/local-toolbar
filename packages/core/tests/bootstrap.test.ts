@@ -777,6 +777,42 @@ describe('mountOverlay', () => {
 		expect(click.defaultPrevented).toBe(false);
 	});
 
+	it('does not strand a region capture when Escape closes the inspector mid-drag', () => {
+		// The bare `Escape` case used to call `store.setActive(false)` directly
+		// instead of `standDown()`. That still clears `capturingRegion` through
+		// the store's own cascade, but never reaches `abandonRegionCapture` —
+		// so the drag rect and `regionClickPending` (both kept outside the store
+		// for exactly the reason `abandonRegionCapture`'s own comment gives)
+		// were left exactly as a completed drag would leave them, ready to
+		// swallow the first click after the very next Alt+A.
+		mount();
+		press('a', { altKey: true });
+		press('s');
+
+		document.dispatchEvent(pointer('pointerdown', 10, 10));
+		document.dispatchEvent(pointer('pointermove', 90, 90));
+
+		press('Escape');
+		// Re-activating is what a person would do next, and it is what makes the
+		// swallowed click observable: `onClick` checks `regionClickPending`
+		// before it ever checks `store.active()`, so a click while still
+		// inactive would look identical whether or not the flag leaked.
+		press('a', { altKey: true });
+
+		const click = new MouseEvent('click', {
+			clientX: 90,
+			clientY: 90,
+			bubbles: true,
+			cancelable: true,
+		});
+		document.dispatchEvent(click);
+
+		// Same proof as the blur case above: a click `onClick` actually handled
+		// gets `preventDefault()`; one swallowed by a stale `regionClickPending`
+		// never reaches that call.
+		expect(click.defaultPrevented).toBe(true);
+	});
+
 	it('completes an S drag end to end: converts it to document space and reports the npm path honestly', async () => {
 		// No extension bridge is announced anywhere in this test file, so this
 		// exercises the real npm-path null return `capture-region.test.ts` pins
