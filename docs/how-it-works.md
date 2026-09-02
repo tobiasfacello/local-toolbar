@@ -308,6 +308,123 @@ el peor caso baja de 4.5:1.
 
 ---
 
+## El motor de medición
+
+Todo lo que mide algo — el box model de `M`, el contraste del panel de
+inspección, el "fuera de escala" del audit de layout — pasa por el mismo
+puñado de módulos en `packages/core/src/measure/`. El más interesante de
+todos no mide nada: indexa.
+
+### El índice de tokens
+
+`readTokens` recorre cada hoja de estilo de la página — las reglas mismas, no
+`getComputedStyle` — y arma un mapa en las dos direcciones:
+
+```ts
+byName:  Map<'--space-3', '24px'>
+byValue: Map<'24px', ['--space-3', '--gap-md']>
+```
+
+La dirección que importa es la segunda, y hay una asimetría real detrás:
+`getComputedStyle` contesta "¿cuánto vale `--space-3` acá?" — perfecto si ya
+sabés qué token buscar. Pero la pregunta que hace un auditor es la contraria:
+"esto mide 24px, ¿existe un token que valga 24px, o lo escribió alguien a
+mano?" — y `getComputedStyle` no tiene forma de contestar eso, porque un
+elemento sin ningún `var()` en su cascada nunca menciona `--space-3` en
+ningún lado que `getComputedStyle` pueda mirar. Sólo recorriendo las reglas
+se sabe que `--space-3` *existe*, no sólo cuánto vale — que es exactamente la
+pregunta detrás de "¿es un token, o lo tipeó alguien?".
+
+Por eso el índice lee cada `CSSStyleRule` a mano, junta cada declaración
+`--*` con su valor normalizado, y arma `byValue` como el reverso de `byName`.
+Una hoja cross-origin tira al leer `cssRules` — se descarta en silencio y el
+índice queda con menos tokens conocidos, nunca roto: un overlay de desarrollo
+que tirara la página abajo por una hoja de Google Fonts sería peor que uno
+que mide un poco menos.
+
+Ese único índice alimenta tres lecturas distintas:
+
+- **El audit de layout** lo usa para "fuera de escala": un padding o margin
+  que no aparece en `byValue` no tiene token declarado, así de simple.
+- **El audit de tipografía** lo usa para "tamaño sin token", que es más sutil:
+  un `font-size` cuyo valor literal sí está en `byValue`, pero la declaración
+  que ganó la cascada no llegó a él a través de `var()`. Distinguir "usa el
+  token" de "casualmente escribió el mismo número" exige simular qué regla
+  gana — especificidad, orden, `!important` — y fijarse si esa regla nombraba
+  un token o no; sólo cuando perdió esa carrera contra un literal vale la pena
+  preguntarle al índice si el número tiene nombre.
+- **El panel de inspección** (`T`) lo usa para mostrar, al lado de cada valor,
+  el token que lo explica si hay uno — la misma pregunta, para un humano en
+  vez de un auditor.
+
+### Geometría compartida
+
+`relate(a, b)` es el otro primitivo que se reutiliza en varios lugares: dado
+un par de rects, devuelve el gap entre ellos en el eje en que no se
+superponen, y qué bordes casi alinean (`left`, `right`, `center-x`, `top`,
+`bottom`, `center-y`) dentro de una tolerancia — 4px por default. El modo
+medición, `measure_gap` y el chequeo de alineación del audit de layout (que le
+pasa ese mismo 4px de forma explícita, como su propio umbral de "casi") corren
+la misma función en vez de tener cada uno su propia noción de "cerca". Las
+guías son la excepción: snappean y miden el desvío con su propia lógica
+(`SNAP_DISTANCE`, `OFFSET_TOLERANCE` en `measure/guides.ts`), portada de
+mesurer en vez de construida sobre `relate`.
+
+---
+
+## La cola de solicitudes
+
+Los comentarios ya tenían un canal browser → agente. Esto es el mismo canal
+al revés: un agente encola una pregunta — "corré el audit", "medí el gap
+entre estos dos selectores" — y una pestaña real la contesta.
+
+```
+MCP tool (run_audit, inspect_element, measure_gap)
+  → apps/bridge/src/requests.js    encola { id, origin, kind, params }
+  → poll cada 2s desde el browser  reclama lo que haya para su origin
+  → executeRequest (core)          corre contra el DOM vivo
+  → PUT /results                   el daemon despierta al que esperaba
+  → MCP tool call resuelve
+```
+
+El poll es el mismo que ya usaban las resoluciones de comentarios — un
+segundo tipo de pregunta en la misma ronda de dos segundos, no un loop nuevo.
+Cada request vive en un `Map` en memoria con tres estados (`claimed`,
+`settled`, ninguno de los dos todavía) y un tope de 500: sin eso, un agente
+que encola y nunca espera la respuesta — o que se cae entre las dos cosas —
+deja una entrada por el resto de la vida del proceso.
+
+**El límite honesto.** El agente opera sobre pestañas que el humano ya tiene
+abiertas. No puede navegar, no puede abrir una página — sólo puede preguntar
+y esperar a que algo del otro lado conteste. Si nadie está mirando esa URL en
+ese momento, la solicitud se cae por timeout. Es el precio de vivir en el
+browser del usuario en vez de en uno headless, y es el precio correcto: la
+alternativa es un segundo navegador que nadie audita corriendo por su cuenta.
+
+Ese timeout, además, tiene dos lecturas distintas y el bridge las separa en
+vez de devolver un `null` genérico: si ninguna pestaña reclamó la solicitud en
+15 segundos, el mensaje dice que no hay pestaña abierta en ese origin — abrí
+la página. Si una pestaña la reclamó pero el trabajo real (un audit sobre una
+página pesada, la resolución de un fiber) no terminó a tiempo, el mensaje dice
+que espere y vuelva a preguntar. Confundir esas dos cosas fue un bug real
+(`9a78fa3`): una pestaña abierta y trabajando de más terminaba reportada como
+"no hay pestaña", que un agente lee y actúa mal — abriendo una página que ya
+estaba abierta.
+
+**El matiz que no es obvio.** "La pestaña está abierta" no alcanza por sí
+solo. El browser sólo empieza a hacer poll por un origin una vez que
+sincronizó al menos un comentario *abierto* desde ahí — es la misma condición
+(`held` en `comments/transport.ts`) que ya existía para no preguntarle al
+daemon por resoluciones de páginas que no tienen nada para preguntar, y la
+cola de requests quedó montada sobre esa misma ronda. La consecuencia es
+literal: en una pestaña sin ningún comentario, con el daemon escuchando y una
+solicitud encolada esperando, el poll no pregunta nunca — no hay timeout más
+corto ni más largo, simplemente no hay pregunta. Dejar un comentario en esa
+página (aunque se resuelva enseguida) es lo que prende el canal; resolver el
+último comentario abierto lo vuelve a apagar hasta que aparezca otro.
+
+---
+
 ## Las piezas
 
 ```
