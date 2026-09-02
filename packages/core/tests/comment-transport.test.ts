@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BRIDGE_ATTRIBUTE } from '../src/bridge.js';
 import {
 	createAgentTransport,
 	MAX_SYNC_BYTES,
@@ -367,6 +368,112 @@ describe('answering requests the agent queued', () => {
 		await vi.advanceTimersByTimeAsync(2000);
 
 		expect(settled).toEqual([{ id: 'r1', result: null }]);
+	});
+});
+
+describe('reaching the daemon through the extension relay', () => {
+	afterEach(() => {
+		document.documentElement.removeAttribute(BRIDGE_ATTRIBUTE);
+	});
+
+	/** Answers one DOM event the way `apps/extension/src/bridge.js` would, once. */
+	const answerOnce = (request: string, detail: unknown, seen: string[]) => {
+		document.addEventListener(
+			request,
+			() => {
+				seen.push(request);
+				document.dispatchEvent(new CustomEvent(`${request}:done`, { detail }));
+			},
+			{ once: true },
+		);
+	};
+
+	it('claims and settles a request through the bridge, never paying the direct-fetch timeout', async () => {
+		// Regression for the gap the extension's own channel tables used to leave:
+		// `local-toolbar:agent-requests` and `local-toolbar:agent-results` are
+		// dispatched here exactly as `apps/extension/src/bridge.js` now relays
+		// them. Advancing only one poll interval (2s), well under the bridge's own
+		// 3s timeout, is what proves nothing here is waiting that timeout out.
+		document.documentElement.setAttribute(BRIDGE_ATTRIBUTE, '');
+		listening = true; // a safety net only — nothing in this test should reach fetch.
+		const relayed: string[] = [];
+		const onRequest = vi.fn().mockResolvedValue({ findings: [] });
+		const transport = createAgentTransport(undefined, onRequest);
+
+		answerOnce('local-toolbar:agent-sync', { error: null, result: { resolvedByAgent: [] } }, relayed);
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+
+		answerOnce('local-toolbar:agent-acks', { error: null, result: { ids: [] } }, relayed);
+		answerOnce(
+			'local-toolbar:agent-requests',
+			{ error: null, result: { requests: [{ id: 'r1', kind: 'audit', params: {} }] } },
+			relayed,
+		);
+		answerOnce('local-toolbar:agent-results', { error: null, result: null }, relayed);
+
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(relayed).toEqual([
+			'local-toolbar:agent-sync',
+			'local-toolbar:agent-acks',
+			'local-toolbar:agent-requests',
+			'local-toolbar:agent-results',
+		]);
+		expect(onRequest).toHaveBeenCalledWith({ id: 'r1', kind: 'audit', params: {} });
+		// The fallback this test's stub would have recorded, had anything fallen
+		// through to it instead of the bridge answering.
+		expect(asked).toEqual([]);
+		expect(pushes).toEqual([]);
+	});
+});
+
+describe('not starting a second round while one is still in flight', () => {
+	it('waits for the first round to finish asking before a later interval starts another', async () => {
+		// The relay gap above made this a real risk rather than a theoretical one:
+		// `claimRequests` alone can now take as long as a relay that never answers,
+		// which can outlast the 2s interval this poll runs on.
+		//
+		// A plain object rather than a `let`: TypeScript narrows a `let` reassigned
+		// only inside a nested closure to `never` at a later read (a known
+		// control-flow-analysis quirk), which a property on an object sidesteps.
+		const release: { acks: (() => void) | null } = { acks: null };
+		let ackCalls = 0;
+		let requestCalls = 0;
+
+		vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+			const path = new URL(String(url)).pathname;
+			if (init?.method === 'PUT' && path === '/comments') {
+				return Promise.resolve({ ok: true, json: async () => ({}) } as Response);
+			}
+			if (path === '/acks') {
+				ackCalls += 1;
+				// Hangs until the test releases it — standing in for a relay, or a
+				// request round's own DOM work, that has not answered yet.
+				return new Promise<Response>((resolve) => {
+					release.acks = () => resolve({ ok: true, json: async () => ({ ids: [] }) } as Response);
+				});
+			}
+			requestCalls += 1;
+			return Promise.resolve({ ok: true, json: async () => ({ requests: [] }) } as Response);
+		});
+
+		const transport = createAgentTransport();
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+
+		// Two full interval windows pass while the first ack check is still
+		// pending. Without the guard, the second tick would call `askAcks` again.
+		await vi.advanceTimersByTimeAsync(4000);
+
+		expect(ackCalls).toBe(1);
+		expect(requestCalls).toBe(0);
+
+		release.acks?.();
+		await settle();
+
+		expect(ackCalls).toBe(1);
+		expect(requestCalls).toBe(1);
 	});
 });
 

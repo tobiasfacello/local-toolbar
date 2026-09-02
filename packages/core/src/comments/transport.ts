@@ -169,6 +169,16 @@ export const createAgentTransport = (
 	let delay = RETRY_BASE_MS;
 	/** Origins the daemon is holding comments for, so they can be emptied later. */
 	let held = new Set<string>();
+	// The `flush`/`sending` guard's counterpart for this loop. A round used to
+	// finish well inside the 2s interval it runs on, so two overlapping calls
+	// was a theoretical concern; a request round now does real DOM work — box
+	// model reads, a full audit — that can outlast 2s on a heavy page, or wait
+	// out a relay that never answers. Nothing downstream breaks if two rounds
+	// do overlap (the daemon's own `claimed` flag stops a request from being
+	// handed out twice), but starting a second round before the first has
+	// finished asking the same origin the same questions is still waste this
+	// flag is free to avoid.
+	let polling = false;
 
 	const applyAck = (reply: SyncReply | null): void => {
 		const ids = reply?.resolvedByAgent ?? [];
@@ -261,10 +271,11 @@ export const createAgentTransport = (
 	 * seconds for the lifetime of the tab.
 	 */
 	const pollAcks = async (): Promise<void> => {
-		if (held.size === 0) return;
+		if (polling || held.size === 0) return;
 		// A backgrounded tab has no pin anyone is looking at. Chrome throttles the
 		// timer there anyway; skipping makes that explicit rather than incidental.
 		if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+		polling = true;
 		for (const origin of held) {
 			const ids = await askAcks(origin);
 			if (ids.length > 0) onAck(ids);
@@ -278,6 +289,7 @@ export const createAgentTransport = (
 				await settleRequest(request.id, result);
 			}
 		}
+		polling = false;
 	};
 
 	const deliver = async (origin: string, comments: Comment[]): Promise<boolean> => {

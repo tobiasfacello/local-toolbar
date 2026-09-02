@@ -224,6 +224,36 @@ describe('service worker', () => {
 		);
 	});
 
+	it('asks the daemon for requests the agent queued', async () => {
+		// Same shape as the ack check above: the daemon holds these, the page
+		// claims them on its own poll, and this is the loopback leg neither the
+		// page nor a strict connect-src can make directly.
+		const fetchMock = vi.fn().mockResolvedValue({
+			ok: true,
+			json: async () => ({ requests: [{ id: 'r1', kind: 'audit', params: {} }] }),
+		});
+		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
+		const payload = { origin: 'http://localhost:5173' };
+		const reply = await send(state, { type: 'agent-requests', payload }, 7);
+
+		expect(reply.result).toEqual({ requests: [{ id: 'r1', kind: 'audit', params: {} }] });
+		expect(fetchMock.mock.calls[0]?.[0]).toBe(
+			'http://127.0.0.1:7331/requests?origin=http%3A%2F%2Flocalhost%3A5173',
+		);
+	});
+
+	it('hands the daemon the answer to a request it queued', async () => {
+		const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
+		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
+		const payload = { id: 'r1', result: { findings: [] } };
+		const reply = await send(state, { type: 'agent-results', payload }, 7);
+
+		expect(reply.error).toBe(null);
+		expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:7331/results');
+		expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'PUT' });
+		expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(payload);
+	});
+
 	it('refuses a capture with no rect rather than capturing the whole tab', async () => {
 		const state = loadServiceWorker(executeScript);
 		const reply = await send(state, { type: 'capture', payload: {} }, 7);
@@ -347,6 +377,8 @@ describe('bridge', () => {
 			'local-toolbar:load-axe',
 			'local-toolbar:agent-sync',
 			'local-toolbar:agent-acks',
+			'local-toolbar:agent-requests',
+			'local-toolbar:agent-results',
 			'local-toolbar:capture',
 			'local-toolbar:storage',
 		]) {

@@ -113,6 +113,30 @@ const agentAcks = async (payload) => {
 	return response.json();
 };
 
+/**
+ * What the agent is asking the browser to do — an audit, an inspection, a
+ * measurement — queued the same way a resolution already is, and polled the
+ * same way: on the page's own timer, since there is no other channel that
+ * pushes from the daemon to a tab that never asked.
+ */
+const agentRequests = async (payload) => {
+	const origin = payload?.origin ?? '';
+	const response = await fetch(`${DAEMON_ORIGIN}/requests?origin=${encodeURIComponent(origin)}`);
+	if (!response.ok) throw new Error(`daemon answered ${response.status}`);
+	return response.json();
+};
+
+/** Hands the daemon the answer to one request it queued, so the agent's `await` on the other end can stop waiting. */
+const agentResults = async (payload) => {
+	const response = await fetch(`${DAEMON_ORIGIN}/results`, {
+		method: 'PUT',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify(payload ?? {}),
+	});
+	if (!response.ok) throw new Error(`daemon answered ${response.status}`);
+	return response.json();
+};
+
 const storage = async (payload) => {
 	const { action, key, value } = payload ?? {};
 	if (action === 'get') return (await chrome.storage.local.get(key))?.[key] ?? null;
@@ -128,6 +152,8 @@ const HANDLERS = {
 	capture: (tab, payload) => capture(tab, payload),
 	'agent-sync': (_tab, payload) => agentSync(payload),
 	'agent-acks': (_tab, payload) => agentAcks(payload),
+	'agent-requests': (_tab, payload) => agentRequests(payload),
+	'agent-results': (_tab, payload) => agentResults(payload),
 	storage: (_tab, payload) => storage(payload),
 };
 
