@@ -1,3 +1,4 @@
+import { pageElements } from '../engine/page-elements.js';
 import { previewElement } from '../engine/preview.js';
 import { readTokens } from '../measure/tokens.js';
 import { readStyleRules, readTypography } from '../measure/typography.js';
@@ -75,8 +76,7 @@ export const createTypographyTool = ({
 			const sizes: number[] = [];
 			const families: string[] = [];
 
-			for (const element of Array.from(view.document.body.querySelectorAll('*'))) {
-				if (excludeHost.contains(element)) continue;
+			for (const element of pageElements(view.document.body, excludeHost)) {
 				if (!hasOwnText(element)) continue;
 
 				const type = readTypography(element, index, view, rules);

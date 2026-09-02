@@ -402,6 +402,32 @@ describe('mountOverlay', () => {
 		expect(backspace().defaultPrevented).toBe(false);
 	});
 
+	it('does not resurrect a guide Backspace deleted while the pointer was still down on it', () => {
+		mount();
+		press('a', { altKey: true });
+		press('g');
+
+		// Place a guide, then click it once more to select it.
+		document.dispatchEvent(pointer('pointerdown', 240, 100));
+		document.dispatchEvent(pointer('pointerup', 240, 100));
+		document.dispatchEvent(pointer('pointerdown', 240, 100));
+		document.dispatchEvent(pointer('pointerup', 240, 100));
+
+		// Press and hold on the now-selected guide again — `guideDrag` grabs it,
+		// but the gesture is not released yet.
+		document.dispatchEvent(pointer('pointerdown', 241, 100));
+
+		// Backspace fires mid-gesture: the guide is deleted and its selection
+		// cleared out from under the pointer that is still down on it.
+		expect(backspace().defaultPrevented).toBe(true);
+
+		// Releasing that pointer must not resurrect the dead id into the
+		// selection — if it did, this second Backspace would find something to
+		// remove and claim the key.
+		document.dispatchEvent(pointer('pointerup', 241, 100));
+		expect(backspace().defaultPrevented).toBe(false);
+	});
+
 	it('never throws from the Alt-tracking listeners, blur included', () => {
 		// A keyup that fires while the window is unfocused never arrives — the
 		// regression this guards is a stuck comparison, not a crash, but a
@@ -412,6 +438,53 @@ describe('mountOverlay', () => {
 			window.dispatchEvent(new Event('blur'));
 			document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Alt' }));
 		}).not.toThrow();
+	});
+
+	it('copies a real alignment report through the palette — formatGuide finally has a caller', async () => {
+		// A sized element for the guide to actually report on — jsdom lays out
+		// nothing by default, so every rect is otherwise zero and `elementsAlong`
+		// would find nothing nearby to resolve.
+		const nearby = document.createElement('div');
+		nearby.getBoundingClientRect = () =>
+			({ left: 390, top: 50, width: 20, height: 20 }) as DOMRect;
+		document.body.append(nearby);
+
+		openShadow();
+		mount();
+		const host = document.querySelector('[data-local-toolbar]') as HTMLElement;
+		const shadow = host.shadowRoot as ShadowRoot;
+
+		press('a', { altKey: true });
+		press('g');
+
+		// Clicking exactly on the div's centre candidate (390 + 20/2) places the
+		// guide there with no ambiguity: both edge candidates sit precisely at
+		// the default snap tolerance and lose the strict `<` comparison, so 400
+		// is the only candidate actually closer than the click itself.
+		document.dispatchEvent(pointer('pointerdown', 400, 100));
+		document.dispatchEvent(pointer('pointerup', 400, 100));
+		// A second click on the same spot selects the guide instead of placing
+		// another one — `copyGuide`'s enablement, and `buildGuideReport`'s
+		// choice of guide, both key off this selection.
+		document.dispatchEvent(pointer('pointerdown', 400, 100));
+		document.dispatchEvent(pointer('pointerup', 400, 100));
+
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+		press('?');
+		const rows = Array.from(shadow.querySelectorAll<HTMLElement>('.lt-palette-row'));
+		const copyRow = rows.find((row) => row.textContent?.includes('Copiar la guía'));
+		expect(copyRow).toBeTruthy();
+		copyRow?.click();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		// The guide snapped exactly onto the div's own centre candidate, so it
+		// reads as aligned — proof the report reflects a real resolved element,
+		// not a hardcoded string, without pinning an exact offset this test
+		// would otherwise have to hand-compute.
+		expect(writeText).toHaveBeenCalledWith(expect.stringContaining('guide vertical @ 400px'));
+		expect(writeText).toHaveBeenCalledWith(expect.stringContaining('1 elemento alinea'));
 	});
 });
 

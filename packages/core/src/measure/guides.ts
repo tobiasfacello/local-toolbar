@@ -63,6 +63,35 @@ export const snapPosition = (
 	return best;
 };
 
+/**
+ * Below this an offset reads as "flush", not "a rounding artefact away".
+ *
+ * Matches `diagnostics/layout.ts`'s own `MIN_OFFSET` for the identical
+ * reason: `getBoundingClientRect()` returns floats shaped by transforms,
+ * flex distribution and zoom, so an element visually flush with a guide
+ * almost never lands on an exact integer. Without this, `formatGuide`'s
+ * `offBy === 0` check would call every genuinely aligned element a miss.
+ */
+export const OFFSET_TOLERANCE = 0.5;
+
+/**
+ * How far a rect's nearest edge or centre sits from a guide, snapped to zero
+ * within `tolerance`.
+ *
+ * Reuses `candidatesOf` — the same three points `snapPosition` snaps to — so
+ * "how far off is this element" and "what would this element snap to" can
+ * never quietly disagree about which point on the rect counts as its edge.
+ * The snap-to-zero happens here, once, rather than in every caller: a caller
+ * that forgot to round would report an agent-facing "está a 0.3px", which
+ * reads as a real problem instead of the sub-pixel noise it is.
+ */
+export const guideOffset = (guide: Guide, rect: Rect, tolerance = OFFSET_TOLERANCE): number => {
+	const closest = Math.min(
+		...candidatesOf(guide.orientation, rect).map((candidate) => Math.abs(candidate - guide.position)),
+	);
+	return closest <= tolerance ? 0 : closest;
+};
+
 /** Indices of the rects a guide passes through, for reporting which elements honour it. */
 export const elementsAlong = (guide: Guide, rects: Rect[], tolerance = 0): number[] => {
 	const indices: number[] = [];

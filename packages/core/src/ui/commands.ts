@@ -43,6 +43,11 @@ export interface CommandDeps {
 	measuring: () => boolean;
 	toggleRulers: () => void;
 	toggleXray: () => void;
+	toggleGuiding: () => void;
+	copyGuide: () => void;
+	clearGuides: () => void;
+	/** The number of guides currently selected — gates both `copyGuide` and `clearGuides`. */
+	selectedGuideCount: () => number;
 	toggleComments: () => void;
 	openCommentCount: () => number;
 	runAudit: () => void;
@@ -211,6 +216,45 @@ export const createCommands = (deps: CommandDeps): Command[] => [
 		enabled: deps.inspectorActive,
 		disabledReason: 'Necesita el inspector encendido',
 		run: deps.toggleXray,
+	},
+	{
+		id: 'guides',
+		title: 'Guías',
+		aliases: ['guía', 'alinear', 'alineación', 'snap', 'línea guía'],
+		section: 'medición',
+		icon: 'pencil',
+		shortcut: 'G',
+		quick: false,
+		// Same reasoning as freeze, measure, rulers and x-ray: nothing worth
+		// placing until the inspector is on.
+		enabled: deps.inspectorActive,
+		disabledReason: 'Necesita el inspector encendido',
+		run: deps.toggleGuiding,
+	},
+	{
+		id: 'copy-guide',
+		title: 'Copiar la guía',
+		aliases: ['reporte', 'offset', 'agente', 'alineación'],
+		section: 'medición',
+		icon: 'copy',
+		quick: false,
+		enabled: () => deps.selectedGuideCount() > 0,
+		disabledReason: 'Necesita una guía seleccionada',
+		run: deps.copyGuide,
+	},
+	{
+		id: 'clear-guides',
+		title: 'Limpiar las guías',
+		// Parallels 'clear-selection': Backspace already does this from the
+		// keyboard, but had no palette-discoverable equivalent of its own.
+		aliases: ['borrar', 'quitar', 'deseleccionar'],
+		section: 'medición',
+		icon: 'trash',
+		quick: false,
+		badge: () => countOrNull(deps.selectedGuideCount()),
+		enabled: () => deps.selectedGuideCount() > 0,
+		disabledReason: 'No hay guías seleccionadas',
+		run: deps.clearGuides,
 	},
 	{
 		id: 'comment',

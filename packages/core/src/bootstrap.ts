@@ -2,7 +2,7 @@ import { buildTokensCss } from '@local-toolbar/tokens';
 import type { Fiber } from 'bippy';
 import { getOwnerStack, getSource } from 'bippy/source';
 import { createEffect, createRoot, createSignal } from 'solid-js';
-import { copyContexts, copyFindings } from './actions/copy.js';
+import { copyContexts, copyFindings, copyGuide } from './actions/copy.js';
 import { createEventFreeze } from './actions/freeze.js';
 import { openInEditor } from './actions/open-file.js';
 import { createComment, documentRect } from './comments/create.js';
@@ -20,6 +20,7 @@ import { createFindingsStore } from './diagnostics/store.js';
 import type { FindingKind } from './diagnostics/types.js';
 import { createTypographyTool } from './diagnostics/typography-audit.js';
 import { createContextResolver, resolveContext } from './engine/context.js';
+import { pageElements } from './engine/page-elements.js';
 import {
 	fiberForElement,
 	installInstrumentation,
@@ -38,7 +39,13 @@ import {
 import { guard } from './guard.js';
 import { readBoxModel } from './measure/box-model.js';
 import { sampleColor } from './measure/color.js';
-import { snapPosition, type Orientation } from './measure/guides.js';
+import {
+	elementsAlong,
+	guideOffset,
+	SNAP_DISTANCE,
+	snapPosition,
+	type Orientation,
+} from './measure/guides.js';
 import { readTokens } from './measure/tokens.js';
 import type { Rect } from './measure/types.js';
 import { readTypography } from './measure/typography.js';
@@ -279,16 +286,31 @@ const mountUi = (options: MountOptions): (() => void) => {
 	};
 
 	/**
+	 * Every on-page element with a non-zero rect, paired so an index into one
+	 * array names the same element in the other — what `buildGuideReport`
+	 * needs to resolve a candidate back to its source after `elementsAlong`
+	 * hands it back only as an index.
+	 */
+	const visibleElements = (): { elements: Element[]; rects: Rect[] } => {
+		const elements: Element[] = [];
+		const rects: Rect[] = [];
+		for (const element of pageElements(document.body, host)) {
+			const rect = element.getBoundingClientRect();
+			if (rect.width > 0 && rect.height > 0) {
+				elements.push(element);
+				rects.push(rect);
+			}
+		}
+		return { elements, rects };
+	};
+
+	/**
 	 * Every element's rect on the page, gathered once per gesture rather than
 	 * on every `pointermove` — `snapPosition` is cheap, walking the whole DOM
 	 * to feed it is not, and a guide only needs to know what is nearby at the
 	 * moment it starts moving.
 	 */
-	const guideCandidates = (): Rect[] =>
-		Array.from(document.querySelectorAll('*'))
-			.filter((element) => !host.contains(element))
-			.map((element) => element.getBoundingClientRect())
-			.filter((rect) => rect.width > 0 && rect.height > 0);
+	const guideCandidates = (): Rect[] => visibleElements().rects;
 
 	const onGuidePointerDown = guard((event: PointerEvent) => {
 		if (!store.guiding() || event.composedPath().includes(host)) return;
@@ -320,7 +342,16 @@ const mountUi = (options: MountOptions): (() => void) => {
 			// A real drag already moved the guide live, in onGuidePointerMove. A
 			// gesture that never crossed the threshold reads as a plain click on
 			// that guide instead: select it rather than leave it untouched.
-			if (!moved) store.selectGuide(guideDrag.id, event.shiftKey);
+			//
+			// `stillExists` guards a race `onGuidePointerMove` cannot hit but this
+			// handler can: pointerdown grabs a guide, `Backspace` deletes it (and
+			// clears its selection) while the pointer is still held, then
+			// pointerup fires — `selectGuide` has no way to know the id it is
+			// asked to select is already dead, so it would silently resurrect it
+			// in `selectedGuideIds` for a guide that no longer exists.
+			const dragId = guideDrag.id;
+			const stillExists = store.guides().some((item) => item.id === dragId);
+			if (!moved && stillExists) store.selectGuide(dragId, event.shiftKey);
 			resetGuideDrag();
 			return;
 		}
@@ -339,6 +370,39 @@ const mountUi = (options: MountOptions): (() => void) => {
 		store.addGuide({ id: crypto.randomUUID(), orientation, position });
 	});
 
+	/**
+	 * Builds the alignment report for the first selected guide and copies it.
+	 *
+	 * `elementsAlong` narrows the whole page down to the handful of elements
+	 * actually near the guide's line before anything gets resolved to a React
+	 * source — resolving every element on the page would be the expensive
+	 * part, same reasoning `resolveFindings` caps its own concurrency for,
+	 * and almost none of them have anything to do with this guide. `SNAP_DISTANCE`
+	 * is reused as that closeness cut-off: it is already "how close counts as
+	 * related to a guide" everywhere else in this feature.
+	 *
+	 * The first selected guide, not every one of them: `formatGuide` reports on
+	 * one guide, the same reason the Alt-comparison gap uses the first pick —
+	 * there is no single answer to "which guide" once more than one is held.
+	 */
+	const buildGuideReport = async (): Promise<void> => {
+		const selectedId = store.selectedGuideIds()[0];
+		const guide = store.guides().find((item) => item.id === selectedId);
+		if (!guide) return;
+
+		const { elements, rects } = visibleElements();
+		const nearby = elementsAlong(guide, rects, SNAP_DISTANCE);
+
+		const along = await Promise.all(
+			nearby.map(async (index) => ({
+				location: await resolveContext(elements[index], resolverDeps),
+				offBy: guideOffset(guide, rects[index]),
+			})),
+		);
+
+		void copyGuide(guide, along);
+	};
+
 	// -------------------------------------------------------------------- x-ray
 
 	// The elements x-ray is currently showing, or empty while it is off. Kept
@@ -348,7 +412,8 @@ const mountUi = (options: MountOptions): (() => void) => {
 	let xrayCache: Element[] = [];
 
 	/**
-	 * Walks the whole document once, the same shape as `guideCandidates`.
+	 * Walks the whole document once, via the same `pageElements` walk
+	 * `visibleElements` and the diagnostic tools use.
 	 *
 	 * The cost this avoids is the walk itself, not reading a rect: the effect
 	 * below runs it exactly once per toggle-on, never per frame. `xrayRects`
@@ -357,8 +422,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 	 * without ever re-querying the tree — a full `querySelectorAll('*')` on a
 	 * large page is what would make x-ray the slowest thing running on it.
 	 */
-	const xrayElements = (): Element[] =>
-		Array.from(document.querySelectorAll('*')).filter((element) => !host.contains(element));
+	// `document`, not `document.body`: pinned by a test that spies on
+	// `document.querySelectorAll` specifically, and changing the root here
+	// would only trade one behaviorally-equivalent scope for another anyway.
+	const xrayElements = (): Element[] => pageElements(document, host);
 
 	const xrayRects = (): Rect[] =>
 		xrayCache
@@ -548,6 +615,12 @@ const mountUi = (options: MountOptions): (() => void) => {
 		toggleXray: (): void => {
 			store.setXray(!store.xray());
 		},
+		toggleGuiding: (): void => {
+			store.setGuiding(!store.guiding());
+		},
+		clearGuides: (): void => {
+			store.removeGuides(store.selectedGuideIds());
+		},
 		toggleComments: (): void => {
 			if (session.mode() === 'off') {
 				if (settings.hidden()) settings.setHidden(false);
@@ -573,6 +646,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 		measuring: store.measuring,
 		toggleRulers: actions.toggleRulers,
 		toggleXray: actions.toggleXray,
+		toggleGuiding: actions.toggleGuiding,
+		copyGuide: () => void buildGuideReport(),
+		clearGuides: actions.clearGuides,
+		selectedGuideCount: () => store.selectedGuideIds().length,
 		toggleComments: actions.toggleComments,
 		openCommentCount: () => comments.visible().length,
 		runAudit: () => void runAudit(),
@@ -610,6 +687,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 			selectionCount: store.selection().length,
 			inspectorActive: store.active(),
 			measuring: store.measuring(),
+			guiding: store.guiding(),
 		});
 
 	/**
@@ -629,6 +707,9 @@ const mountUi = (options: MountOptions): (() => void) => {
 				return;
 			case 'freeze':
 				actions.toggleFreeze();
+				return;
+			case 'guiding':
+				actions.toggleGuiding();
 				return;
 			case 'selecting':
 				store.clearSelection();
@@ -816,7 +897,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 			case 'g':
 			case 'G': {
 				event.preventDefault();
-				store.setGuiding(!store.guiding());
+				actions.toggleGuiding();
 				return;
 			}
 			case 'r':
@@ -834,10 +915,9 @@ const mountUi = (options: MountOptions): (() => void) => {
 			case 'Backspace': {
 				// Silently does nothing with an empty selection, same as `T` with
 				// nothing hovered — a shortcut with no target is not an error.
-				const selected = store.selectedGuideIds();
-				if (selected.length === 0) return;
+				if (store.selectedGuideIds().length === 0) return;
 				event.preventDefault();
-				store.removeGuides(selected);
+				actions.clearGuides();
 				return;
 			}
 			case 't':

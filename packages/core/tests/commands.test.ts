@@ -16,6 +16,10 @@ const stubDeps = (overrides: Partial<CommandDeps> = {}): CommandDeps => ({
 	measuring: () => false,
 	toggleRulers: vi.fn(),
 	toggleXray: vi.fn(),
+	toggleGuiding: vi.fn(),
+	copyGuide: vi.fn(),
+	clearGuides: vi.fn(),
+	selectedGuideCount: () => 0,
 	toggleComments: vi.fn(),
 	openCommentCount: () => 0,
 	runAudit: vi.fn(),
@@ -204,5 +208,51 @@ describe('createCommands', () => {
 		const deps = stubDeps({ toggleXray });
 		createCommands(deps).find((c) => c.id === 'xray')?.run();
 		expect(toggleXray).toHaveBeenCalledTimes(1);
+	});
+
+	it('offers guides on G, gated on the inspector like measure', () => {
+		const disabled = createCommands(stubDeps()).find((c) => c.id === 'guides');
+		expect(disabled?.section).toBe('medición');
+		expect(disabled?.shortcut).toBe('G');
+		expect(disabled?.enabled()).toBe(false);
+
+		const enabled = createCommands(stubDeps({ inspectorActive: () => true })).find(
+			(c) => c.id === 'guides',
+		);
+		expect(enabled?.enabled()).toBe(true);
+	});
+
+	it('runs toggleGuiding for the guides command', () => {
+		const toggleGuiding = vi.fn();
+		const deps = stubDeps({ toggleGuiding });
+		createCommands(deps).find((c) => c.id === 'guides')?.run();
+		expect(toggleGuiding).toHaveBeenCalledTimes(1);
+	});
+
+	it('disables copying and clearing guides until one is selected', () => {
+		const commands = createCommands(stubDeps({ selectedGuideCount: () => 0 }));
+		expect(commands.find((c) => c.id === 'copy-guide')?.enabled()).toBe(false);
+		expect(commands.find((c) => c.id === 'clear-guides')?.enabled()).toBe(false);
+
+		const enabled = createCommands(stubDeps({ selectedGuideCount: () => 1 }));
+		expect(enabled.find((c) => c.id === 'copy-guide')?.enabled()).toBe(true);
+		expect(enabled.find((c) => c.id === 'clear-guides')?.enabled()).toBe(true);
+	});
+
+	it('badges clear-guides with the selected count, but not copy-guide', () => {
+		const commands = createCommands(stubDeps({ selectedGuideCount: () => 2 }));
+		expect(commands.find((c) => c.id === 'clear-guides')?.badge?.()).toBe(2);
+		expect(commands.find((c) => c.id === 'copy-guide')?.badge).toBeUndefined();
+	});
+
+	it('runs copyGuide and clearGuides for their own commands', () => {
+		const copyGuide = vi.fn();
+		const clearGuides = vi.fn();
+		const deps = stubDeps({ copyGuide, clearGuides, selectedGuideCount: () => 1 });
+		const commands = createCommands(deps);
+		commands.find((c) => c.id === 'copy-guide')?.run();
+		commands.find((c) => c.id === 'clear-guides')?.run();
+		expect(copyGuide).toHaveBeenCalledTimes(1);
+		expect(clearGuides).toHaveBeenCalledTimes(1);
 	});
 });

@@ -1,3 +1,4 @@
+import { pageElements } from '../engine/page-elements.js';
 import { previewElement } from '../engine/preview.js';
 import { readBoxModel } from '../measure/box-model.js';
 import { relate } from '../measure/distance.js';
@@ -164,8 +165,7 @@ export const createLayoutTool = ({ excludeHost, view = window }: LayoutOptions):
 			const index = readTokens(view.document);
 			const findings: Finding[] = [];
 
-			for (const container of Array.from(view.document.body.querySelectorAll('*'))) {
-				if (excludeHost.contains(container)) continue;
+			for (const container of pageElements(view.document.body, excludeHost)) {
 				const children = Array.from(container.children).filter((child) => {
 					if (excludeHost.contains(child)) return false;
 					const rect = child.getBoundingClientRect();

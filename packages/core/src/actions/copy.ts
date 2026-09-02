@@ -1,6 +1,7 @@
 import type { Finding } from '../diagnostics/types.js';
-import { formatContexts, formatFindings } from '../engine/format.js';
+import { formatContexts, formatFindings, formatGuide, type LocationParts } from '../engine/format.js';
 import type { ResolvedContext } from '../engine/types.js';
+import type { Guide } from '../measure/guides.js';
 
 export type CopyOutcome = 'clipboard' | 'exec-command' | 'manual';
 
@@ -48,4 +49,12 @@ export const copyContexts = async (
 export const copyFindings = async (findings: Finding[]): Promise<CopyOutcome> => {
 	if (findings.length === 0) return 'manual';
 	return write(formatFindings(findings));
+};
+
+export const copyGuide = async (
+	guide: Guide,
+	along: Array<{ location: LocationParts; offBy: number }>,
+): Promise<CopyOutcome> => {
+	if (along.length === 0) return 'manual';
+	return write(formatGuide(guide, along));
 };
