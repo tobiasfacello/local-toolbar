@@ -6,6 +6,7 @@ const SYNC = 'local-toolbar:agent-sync';
 const ACKS = 'local-toolbar:agent-acks';
 const REQUESTS = 'local-toolbar:agent-requests';
 const RESULTS = 'local-toolbar:agent-results';
+const HEALTH = 'local-toolbar:agent-health';
 const CAPTURE = 'local-toolbar:capture';
 
 /** Where the agent daemon listens. Loopback only: nothing here should be remote. */
@@ -20,6 +21,15 @@ export const DAEMON_ORIGIN = 'http://127.0.0.1:7331';
  * them. Pushing only on mutation and on load lost that entire session — the
  * browser held the comments, the daemon had never heard of them, and nothing
  * short of a reload would say so.
+ *
+ * `pollAcks`'s own health probe reuses these same two constants for an
+ * unrelated reason: a `setTimeout` chain armed by `flush`/`schedule` can
+ * still be ticking when `stop()` clears the *next* one, because `flush` is
+ * async and can finish arming a new timer after `stop()` already ran and saw
+ * nothing to clear — a page mounted and torn down between two ticks leaks a
+ * chain `stop()` can never reach. `pollAcks` cannot leak that way: it only
+ * ever reacts to the `poller` interval `stop()` already clears synchronously,
+ * so it is the only safe place to retry indefinitely.
  */
 const RETRY_BASE_MS = 2000;
 const RETRY_MAX_MS = 30000;
@@ -179,6 +189,12 @@ export const createAgentTransport = (
 	// finished asking the same origin the same questions is still waste this
 	// flag is free to avoid.
 	let polling = false;
+	// Backoff state for `pollAcks`'s own health probe, paced the same way a
+	// comment push retry already is, but kept separate from `delay`/`timer`:
+	// those belong to `schedule`'s `setTimeout` chain, which is exactly what
+	// this state has to avoid (see `RETRY_BASE_MS`'s doc comment).
+	let probeDelay = RETRY_BASE_MS;
+	let nextProbeAt = 0;
 
 	const applyAck = (reply: SyncReply | null): void => {
 		const ids = reply?.resolvedByAgent ?? [];
@@ -262,21 +278,84 @@ export const createAgentTransport = (
 	};
 
 	/**
-	 * One round of asking, across the origins the daemon is holding for us —
-	 * both what the agent resolved and what it is asking the browser to do.
+	 * Whether a daemon answers on loopback at all, with nothing origin-specific
+	 * about the question — by the same two routes as everything else here.
 	 *
-	 * `held` is the guard that keeps this honest. A page with nothing on the
-	 * daemon has nothing to be told, so it asks nothing — otherwise every dev page
-	 * running the overlay would put a request on someone else's app every two
-	 * seconds for the lifetime of the tab.
+	 * `pollAcks` reaches for this only when it has neither a held origin nor an
+	 * established `reachable` to go on: a page with no comments starts in that
+	 * state and, absent a mutation, never leaves it, since a push (`flush`
+	 * below) can never speak to whether a daemon exists when it has nothing in
+	 * it to answer for.
+	 */
+	const probeHealth = async (): Promise<boolean> => {
+		try {
+			await requestViaBridge(HEALTH, {});
+			return true;
+		} catch {
+			// No extension relaying for this page.
+		}
+		try {
+			const response = await fetch(`${DAEMON_ORIGIN}/health`);
+			return response.ok;
+		} catch {
+			return false;
+		}
+	};
+
+	/**
+	 * One round of asking — both what the agent resolved and what it is asking
+	 * the browser to do — across whichever origins are worth the trip.
+	 *
+	 * `held.size > 0` used to be the whole guard: a page with nothing on the
+	 * daemon has nothing to be told, so it asked nothing. That reasoning is
+	 * complete for acks, which only ever answer a comment this page itself
+	 * pushed. It is not complete for requests: the agent can queue one for an
+	 * origin that never held a comment, because a request is not a reply to
+	 * anything the browser sent. `held` fills only from a landed push of open
+	 * comments, so a page with none of those never gets an entry — and under
+	 * the old guard its request channel was dead on arrival, not slow, no
+	 * matter how long the daemon had one waiting.
+	 *
+	 * `reachable` is the other half of the guard now, established either by a
+	 * landed push (`flush`) or, when there was nothing to push, by
+	 * `probeHealth` right here — throttled by `probeDelay`/`nextProbeAt` rather
+	 * than tried on every tick, for the same reason a comment push backs off:
+	 * a daemon that never answers must not be asked every two seconds for the
+	 * life of the tab. Deliberately not a `setTimeout` chain like the comment
+	 * retry's — see `RETRY_BASE_MS`'s doc comment for why that would leak.
 	 */
 	const pollAcks = async (): Promise<void> => {
-		if (polling || held.size === 0) return;
+		if (polling) return;
 		// A backgrounded tab has no pin anyone is looking at. Chrome throttles the
 		// timer there anyway; skipping makes that explicit rather than incidental.
 		if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+		if (held.size === 0 && !reachable && Date.now() < nextProbeAt) return;
+
 		polling = true;
-		for (const origin of held) {
+
+		if (held.size === 0 && !reachable) {
+			reachable = await probeHealth();
+			if (!reachable) {
+				probeDelay = Math.min(probeDelay * 2, RETRY_MAX_MS);
+				nextProbeAt = Date.now() + probeDelay;
+				polling = false;
+				return;
+			}
+			probeDelay = RETRY_BASE_MS;
+		}
+
+		// `held` already names every origin a comment push actually landed for —
+		// including origins that are not this page's own, since one tab's extension
+		// storage can carry comments left on another port (see `originOf` above).
+		// Reachability alone says nothing about which of those the daemon is
+		// holding anything for, but it says one thing for certain: this page's own
+		// origin is worth asking about, since it is the one the user is looking at
+		// and the one a fresh request is most likely queued against. Falling back
+		// to it only when `held` is empty — rather than always adding it — keeps a
+		// page that already has real held origins asking about exactly those.
+		const origins = held.size > 0 ? held : new Set([location.origin]);
+
+		for (const origin of origins) {
 			const ids = await askAcks(origin);
 			if (ids.length > 0) onAck(ids);
 
@@ -324,7 +403,9 @@ export const createAgentTransport = (
 	 * one: there is nothing an agent could be waiting for. Every dev page running
 	 * the overlay with no comments syncs exactly that at load, and retrying it
 	 * would put a failing request on someone else's app every few seconds for the
-	 * lifetime of the tab.
+	 * lifetime of the tab. `pollAcks`'s own health probe covers the case this
+	 * reasoning used to miss — a request queued for an origin that never held a
+	 * comment — on its own, safer schedule; see its doc comment.
 	 */
 	const schedule = (): void => {
 		if (timer !== null || pending === null) return;
@@ -359,7 +440,9 @@ export const createAgentTransport = (
 		}
 
 		sending = false;
-		// Having nothing to send is not evidence either way about the daemon.
+		// Having nothing to send is not evidence either way about the daemon —
+		// `pollAcks`'s own `probeHealth` is what actually answers that question
+		// when there is nothing here to ask it with.
 		if (groups.size > 0) reachable = landed;
 
 		if (landed) {
@@ -383,7 +466,11 @@ export const createAgentTransport = (
 			pending = comments;
 			void flush();
 		},
-		/** Whether the last push landed. Surfaced so the UI can say "no agent listening". */
+		/**
+		 * Whether a daemon last answered — a landed push when there was something
+		 * to push, `pollAcks`'s bare health probe when there was not. Surfaced so
+		 * the UI can say "no agent listening".
+		 */
 		reachable: (): boolean => reachable,
 		/**
 		 * Drops any armed retry, and stops asking for resolutions.

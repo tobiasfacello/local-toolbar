@@ -137,6 +137,21 @@ const agentResults = async (payload) => {
 	return response.json();
 };
 
+/**
+ * Whether a daemon is there at all, asked with nothing origin-specific about
+ * it.
+ *
+ * The page's own poll reaches for this only when it has no comments held and
+ * has not already confirmed a daemon — a comment push can never speak to that
+ * question on its own, since having nothing to send is not evidence either
+ * way about a daemon existing.
+ */
+const agentHealth = async () => {
+	const response = await fetch(`${DAEMON_ORIGIN}/health`);
+	if (!response.ok) throw new Error(`daemon answered ${response.status}`);
+	return response.json();
+};
+
 const storage = async (payload) => {
 	const { action, key, value } = payload ?? {};
 	if (action === 'get') return (await chrome.storage.local.get(key))?.[key] ?? null;
@@ -154,6 +169,7 @@ const HANDLERS = {
 	'agent-acks': (_tab, payload) => agentAcks(payload),
 	'agent-requests': (_tab, payload) => agentRequests(payload),
 	'agent-results': (_tab, payload) => agentResults(payload),
+	'agent-health': () => agentHealth(),
 	storage: (_tab, payload) => storage(payload),
 };
 

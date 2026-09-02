@@ -28,6 +28,7 @@ const CHANNELS = [
 	{ request: 'local-toolbar:agent-acks', type: 'agent-acks' },
 	{ request: 'local-toolbar:agent-requests', type: 'agent-requests' },
 	{ request: 'local-toolbar:agent-results', type: 'agent-results' },
+	{ request: 'local-toolbar:agent-health', type: 'agent-health' },
 	{ request: 'local-toolbar:capture', type: 'capture' },
 	{ request: 'local-toolbar:storage', type: 'storage' },
 ];

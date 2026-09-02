@@ -254,6 +254,28 @@ describe('service worker', () => {
 		expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(payload);
 	});
 
+	it('asks the daemon whether it is there at all', async () => {
+		// The page's own poll reaches this channel only when it has no comments
+		// held and has not already confirmed a daemon — a push can never speak to
+		// whether one exists when there is nothing in it to answer for.
+		const fetchMock = vi.fn().mockResolvedValue({
+			ok: true,
+			json: async () => ({ ok: true, signature: 'local-toolbar-bridge' }),
+		});
+		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
+		const reply = await send(state, { type: 'agent-health', payload: {} }, 7);
+
+		expect(reply.error).toBe(null);
+		expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:7331/health');
+	});
+
+	it('reports a daemon health check that answered badly', async () => {
+		const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 500 });
+		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
+		const reply = await send(state, { type: 'agent-health', payload: {} }, 7);
+		expect(reply.error).toBe('daemon answered 500');
+	});
+
 	it('refuses a capture with no rect rather than capturing the whole tab', async () => {
 		const state = loadServiceWorker(executeScript);
 		const reply = await send(state, { type: 'capture', payload: {} }, 7);
@@ -379,6 +401,7 @@ describe('bridge', () => {
 			'local-toolbar:agent-acks',
 			'local-toolbar:agent-requests',
 			'local-toolbar:agent-results',
+			'local-toolbar:agent-health',
 			'local-toolbar:capture',
 			'local-toolbar:storage',
 		]) {

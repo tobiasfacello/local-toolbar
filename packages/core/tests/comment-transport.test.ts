@@ -186,10 +186,11 @@ describe('reaching a daemon that started later', () => {
 		expect(pushes.length).toBe(landed);
 	});
 
-	it('does not badger an absent daemon when there is nothing to hand over', async () => {
+	it('does not badger an absent daemon with a comment push when there is nothing to hand over', async () => {
 		// Every dev page with the overlay on and no comments syncs an empty set at
-		// load. Retrying that forever would put a failing request on someone
-		// else's app every few seconds, for nothing an agent could want.
+		// load. There is genuinely nothing to PUT in that case — retrying is a
+		// `/health` probe now (see the describe block below), never a `/comments`
+		// push with an empty body.
 		const transport = createAgentTransport();
 		transport.sync([]);
 		await settle();
@@ -209,6 +210,63 @@ describe('reaching a daemon that started later', () => {
 		await vi.advanceTimersByTimeAsync(120000);
 
 		expect(pushes).toEqual([]);
+	});
+});
+
+describe('probing for a daemon before there is anything to push it', () => {
+	it('learns a daemon is there even with nothing to sync yet', async () => {
+		// This is the state a page with zero comments starts in and, absent a
+		// mutation, never leaves: nothing pushed, nothing held. A push has no way
+		// to report on a daemon it never had anything to send — `/health` is what
+		// turns that silence into an actual answer.
+		const transport = createAgentTransport();
+		transport.sync([]);
+		await settle();
+		expect(transport.reachable()).toBe(false);
+
+		listening = true;
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(transport.reachable()).toBe(true);
+	});
+
+	it('backs off instead of hammering a daemon that never answers', async () => {
+		// The regression `held` originally existed to prevent: a page with
+		// nothing to say must not poll a nonexistent daemon at the 2s cadence
+		// `pollAcks` itself runs on, for the life of the tab. `probeHealth` rides
+		// the same capped backoff a comment-push retry already gets, rather than
+		// running unconditionally on every tick.
+		let healthCalls = 0;
+		vi.stubGlobal('fetch', (url: string) => {
+			if (new URL(String(url)).pathname === '/health') healthCalls += 1;
+			return Promise.reject(new TypeError('Failed to fetch'));
+		});
+
+		const transport = createAgentTransport();
+		transport.sync([]);
+		await settle();
+
+		// The first probe waits for `pollAcks`'s own first tick at 2s (there is no
+		// immediate attempt the way a comment push gets from `sync` itself).
+		// Cumulative windows from there land at 2s, 6s, 14s, 30s, then every 30s
+		// once the ceiling is reached: 60s, 90s, 120s — seven attempts inside
+		// 120s total, not the sixty a bare 2s cadence would produce.
+		await vi.advanceTimersByTimeAsync(120000);
+
+		expect(healthCalls).toBe(7);
+	});
+
+	it('keeps the acks/requests round off the whole time no daemon has ever answered', async () => {
+		// `pollAcks` itself must stay quiet regardless of how the backoff above is
+		// paced — this is the guard `held` alone used to provide, now shared with
+		// `reachable()`.
+		const transport = createAgentTransport();
+		transport.sync([]);
+		await settle();
+
+		await vi.advanceTimersByTimeAsync(120000);
+
+		expect(asked).toEqual([]);
 	});
 });
 
@@ -274,10 +332,26 @@ describe('learning about a resolution without a reload', () => {
 		]);
 	});
 
-	it('says nothing when the daemon holds nothing for this page', async () => {
-		// Every dev page running the overlay with no comments would otherwise put a
-		// request on someone else's app every two seconds for the life of the tab.
+	it('asks about this page on its own behalf once a daemon is confirmed running, even with nothing held', async () => {
+		// This is the defect the widened guard exists to fix: a page with no
+		// comments never gets an entry in `held`, but a daemon that answers at all
+		// is reason enough to ask about the one origin this page can speak for.
 		listening = true;
+		createAgentTransport();
+
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(asked).toEqual([
+			'http://127.0.0.1:7331/health',
+			`http://127.0.0.1:7331/acks?origin=${encodeURIComponent(location.origin)}`,
+			`http://127.0.0.1:7331/requests?origin=${encodeURIComponent(location.origin)}`,
+		]);
+	});
+
+	it('never asks anything when there is no daemon to confirm', async () => {
+		// The regression `held` originally existed to prevent, still checked here
+		// directly: a page with nothing held and no daemon reachable must not poll
+		// at all, not even the health probe that could have widened the guard.
 		createAgentTransport();
 
 		await vi.advanceTimersByTimeAsync(6000);
@@ -371,6 +445,28 @@ describe('answering requests the agent queued', () => {
 	});
 });
 
+describe('claiming a request for a page that never held a comment', () => {
+	it('still claims a request queued for this origin, with a daemon that is actually running', async () => {
+		// The reported defect: `held` fills only from a landed push of *open
+		// comments*. `store.load()` calls `sync([])` on every page with nothing
+		// saved, which never touches `held` at all — so the poll `held` used to
+		// gate on stayed off for the entire life of the tab, no matter how long a
+		// request sat queued for this exact origin, with the daemon answering
+		// every other question just fine.
+		listening = true;
+		const onRequest = vi.fn().mockResolvedValue({ findings: [] });
+		const transport = createAgentTransport(undefined, onRequest);
+		transport.sync([]); // what `store.load()` sends for a page with no comments
+		await settle();
+
+		claimed = [{ id: 'r1', kind: 'audit', params: {} }];
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(onRequest).toHaveBeenCalledWith({ id: 'r1', kind: 'audit', params: {} });
+		expect(settled).toEqual([{ id: 'r1', result: { findings: [] } }]);
+	});
+});
+
 describe('reaching the daemon through the extension relay', () => {
 	afterEach(() => {
 		document.documentElement.removeAttribute(BRIDGE_ATTRIBUTE);
@@ -423,6 +519,28 @@ describe('reaching the daemon through the extension relay', () => {
 		expect(onRequest).toHaveBeenCalledWith({ id: 'r1', kind: 'audit', params: {} });
 		// The fallback this test's stub would have recorded, had anything fallen
 		// through to it instead of the bridge answering.
+		expect(asked).toEqual([]);
+		expect(pushes).toEqual([]);
+	});
+
+	it('learns a daemon is there through the bridge, with nothing to push it', async () => {
+		// Same shape as the request/result pair above, for `probeHealth`: a page
+		// with no comments has nothing to relay through `local-toolbar:agent-sync`,
+		// so this is the one channel that has to work standing on its own. It
+		// only runs from `pollAcks`'s own first tick, not from `sync` itself — see
+		// `pollAcks`'s doc comment for why it is not driven by `flush`.
+		document.documentElement.setAttribute(BRIDGE_ATTRIBUTE, '');
+		const relayed: string[] = [];
+		const transport = createAgentTransport();
+
+		answerOnce('local-toolbar:agent-health', { error: null, result: { ok: true } }, relayed);
+		transport.sync([]);
+		await settle();
+
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(relayed).toContain('local-toolbar:agent-health');
+		expect(transport.reachable()).toBe(true);
 		expect(asked).toEqual([]);
 		expect(pushes).toEqual([]);
 	});
