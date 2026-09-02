@@ -2,6 +2,7 @@
 import { createHttpServer, DEFAULT_PORT, HOST, probe } from '../src/http.js';
 import { serveStdio } from '../src/mcp.js';
 import { createRemoteStore } from '../src/remote-store.js';
+import { createRequestQueue } from '../src/requests.js';
 import { createStore } from '../src/store.js';
 
 const args = process.argv.slice(2);
@@ -30,6 +31,12 @@ if (state === 'foreign') {
 }
 
 let store;
+// Only set for the port owner. The MCP tools that ask the browser something
+// (run_audit, inspect_element, measure_gap) get this passed straight through
+// to callTool; a losing process leaves it undefined and those tools explain
+// why rather than throwing — see the comment below on why there is no remote
+// client for it the way there is for `store`.
+let queue;
 
 if (state === 'free') {
 	store = createStore();
@@ -37,7 +44,12 @@ if (state === 'free') {
 	// Only the port owner writes attachment files, so only it may delete them.
 	const swept = await store.sweepAttachments();
 	if (swept > 0) note(`swept ${swept} unreferenced attachment${swept === 1 ? '' : 's'}`);
-	const server = createHttpServer(store);
+	// One instance, shared with the MCP tools below: the HTTP routes and
+	// run_audit/inspect_element/measure_gap have to be waiting on the same
+	// queue, or a request an agent files is never the one a browser's poll
+	// claims — createHttpServer would otherwise build its own by default.
+	queue = createRequestQueue();
+	const server = createHttpServer(store, queue);
 	await new Promise((resolve, reject) => {
 		server.once('error', reject);
 		server.listen(port, HOST, resolve);
@@ -49,10 +61,16 @@ if (state === 'free') {
 } else {
 	store = createRemoteStore(port);
 	note(`another bridge holds ${port}; running as its client`);
+	// Unlike the comment store, the queue has no remote client here: `await`
+	// blocks a promise held in the owner's memory, not a route a second
+	// process could poll, and building one would mean a new blocking HTTP
+	// endpoint this task's scope does not cover. `queue` stays undefined, and
+	// the three tools that need it say so in plain language instead of
+	// throwing — see `noQueueMessage` in mcp.js.
 }
 
 if (wantsMcp) {
-	serveStdio(store);
+	serveStdio(store, process.stdin, process.stdout, queue);
 	note('MCP ready on stdio');
 } else if (state !== 'free') {
 	note('nothing to do: no port to hold and no MCP requested');

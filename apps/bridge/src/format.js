@@ -23,14 +23,22 @@ const formatSource = (source) => {
 	return parts.join(':');
 };
 
+/**
+ * The bracketed location line every one of this file's formatters opens
+ * with — mirrors `formatContext` in packages/core/src/engine/format.ts, for
+ * the same reason the file header gives: one output format, two copies of it.
+ */
+const formatHead = (preview, location) => {
+	const loc = location ?? {};
+	return loc.componentName && loc.source
+		? `[${preview} in ${loc.componentName}` +
+			`${loc.listItemKey == null ? '' : ` (key="${loc.listItemKey}")`}` +
+			` (at ${formatSource(loc.source)})]`
+		: `[${preview} — no React source available]`;
+};
+
 export const formatComment = (comment) => {
-	const location = comment.location ?? {};
-	const head =
-		location.componentName && location.source
-			? `[${comment.preview} in ${location.componentName}` +
-				`${location.listItemKey == null ? '' : ` (key="${location.listItemKey}")`}` +
-				` (at ${formatSource(location.source)})]`
-			: `[${comment.preview} — no React source available]`;
+	const head = formatHead(comment.preview, comment.location);
 	const body = String(comment.body).split('\n').join('\n  ');
 	const lines = [head, `  comment — ${body}`];
 
@@ -43,3 +51,23 @@ export const formatComment = (comment) => {
 };
 
 export const formatComments = (comments) => comments.map(formatComment).join('\n');
+
+/**
+ * Renders one finding, mirroring `formatFinding` in
+ * packages/core/src/engine/format.ts.
+ *
+ * The wire shape it reads differs from that module's own input: over the wire
+ * `location` is always present (`LocationParts`, never a live
+ * `ResolvedContext`), and the degraded "no React source available" case is
+ * already folded into it by `toAgentFinding` in bootstrap.ts rather than
+ * signalled by a null `context`. `formatHead` above takes both shapes because
+ * it only ever looks at `componentName`/`source`/`listItemKey`, which line up
+ * either way.
+ */
+export const formatFinding = (finding) => {
+	const head = formatHead(finding.location?.preview, finding.location);
+	const qualifier = finding.severity ? ` ${finding.severity}` : '';
+	return `${head}\n  ${finding.kind}${qualifier} — ${finding.title}`;
+};
+
+export const formatFindings = (findings) => findings.map(formatFinding).join('\n');

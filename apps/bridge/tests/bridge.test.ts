@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 // @ts-expect-error -- plain JS module, no declarations by design
-import { formatComment } from '../src/format.js';
+import { formatComment, formatFinding } from '../src/format.js';
 // @ts-expect-error -- plain JS module, no declarations by design
 import { createHttpServer, HOST, probe, SIGNATURE } from '../src/http.js';
 // @ts-expect-error -- plain JS module, no declarations by design
@@ -64,6 +64,58 @@ describe('format contract', () => {
 	it('indents continuation lines so a multi-line body stays one entry', () => {
 		const rendered = formatComment(comment({ body: 'first\nsecond' }));
 		expect(rendered.endsWith('  comment — first\n  second')).toBe(true);
+	});
+
+	// Pinned against packages/core/tests/format.test.ts's own `formatFinding`
+	// tests, byte for byte: same fixture, same expected string. An agent that
+	// learns to read one line shape for a finding must never meet a second.
+	it('renders a finding through the same location line a comment produces', () => {
+		const finding = {
+			id: 'a11y:image-alt:img',
+			kind: 'a11y',
+			title: 'image-alt: Images must have alternate text',
+			detail: '',
+			severity: 'critical',
+			location: {
+				preview: '<img class="hero">',
+				componentName: 'Hero',
+				source: { fileName: 'src/Hero.tsx', lineNumber: 24, columnNumber: 6 },
+				listItemKey: null,
+			},
+		};
+		expect(formatFinding(finding)).toBe(
+			'[<img class="hero"> in Hero (at src/Hero.tsx:24:6)]\n' +
+				'  a11y critical — image-alt: Images must have alternate text',
+		);
+	});
+
+	it('admits a missing source for a finding rather than inventing one', () => {
+		const finding = {
+			id: 'a11y:image-alt:img',
+			kind: 'a11y',
+			title: 'image-alt: Images must have alternate text',
+			detail: '',
+			severity: 'critical',
+			location: { preview: '<img class="hero">', componentName: null, source: null, listItemKey: null },
+		};
+		expect(formatFinding(finding)).toBe(
+			'[<img class="hero"> — no React source available]\n' +
+				'  a11y critical — image-alt: Images must have alternate text',
+		);
+	});
+
+	it('omits the severity for a finding that does not carry one', () => {
+		const finding = {
+			id: 'b',
+			kind: 'layout-shift',
+			title: 'score 0.14, grew 120px taller',
+			detail: '',
+			severity: null,
+			location: { preview: '<img class="hero">', componentName: null, source: null, listItemKey: null },
+		};
+		const line = formatFinding(finding);
+		expect(line).toContain('  layout-shift — score 0.14');
+		expect(line).not.toContain('null');
 	});
 });
 
@@ -530,13 +582,17 @@ describe('mcp', () => {
 		).toBe(null);
 	});
 
-	it('exposes exactly the three tools an agent needs', async () => {
+	it('exposes exactly the tools an agent needs', async () => {
 		const store = createStore(path);
 		const reply = await handleMessage(store, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
 		expect(reply.result.tools.map((tool: { name: string }) => tool.name)).toEqual([
 			'list_comments',
 			'get_comment',
 			'resolve_comment',
+			'list_findings',
+			'run_audit',
+			'inspect_element',
+			'measure_gap',
 		]);
 	});
 
@@ -741,5 +797,251 @@ describe('what the agent is handed', () => {
 		const bare = comment({ attachments: [] });
 		const result = await callTool({ list: async () => [bare] }, 'list_comments', {});
 		expect(result.content[0].text).not.toContain('attachments');
+	});
+});
+
+describe('the measurement tools', () => {
+	const finding = (overrides: Record<string, unknown> = {}) => ({
+		id: 'a11y:image-alt:img',
+		kind: 'a11y',
+		title: 'image-alt: Images must have alternate text',
+		detail: 'Images must have alternate text (WCAG 2.1 AA)',
+		severity: 'critical',
+		location: {
+			preview: '<img class="hero">',
+			componentName: 'Hero',
+			source: { fileName: 'src/Hero.tsx', lineNumber: 24, columnNumber: 6 },
+			listItemKey: null,
+		},
+		...overrides,
+	});
+
+	/** A queue stub that records what was filed and always answers `result`. */
+	const fakeQueue = (result: unknown) => {
+		const enqueued: Array<{ origin: string; kind: string; params: unknown }> = [];
+		return {
+			enqueued,
+			enqueue: (request: { origin: string; kind: string; params: unknown }) => {
+				enqueued.push(request);
+				return { id: '1' };
+			},
+			await: async () => result,
+		};
+	};
+
+	it('offers the measurement tools', () => {
+		expect(TOOLS.map((tool: { name: string }) => tool.name)).toEqual([
+			'list_comments',
+			'get_comment',
+			'resolve_comment',
+			'list_findings',
+			'run_audit',
+			'inspect_element',
+			'measure_gap',
+		]);
+	});
+
+	it('says plainly when no browser answered', async () => {
+		const store = createStore(path);
+		const queue = { enqueue: () => ({ id: '1' }), await: async () => null };
+
+		const result = await callTool(store, 'run_audit', { origin: 'http://localhost:5173' }, queue);
+
+		expect(result.content[0].text).toContain('Ninguna pestaña');
+	});
+
+	it('names the origin that never answered, not just that something failed', async () => {
+		const store = createStore(path);
+		const queue = { enqueue: () => ({ id: '1' }), await: async () => null };
+
+		const result = await callTool(store, 'run_audit', { origin: 'http://localhost:9999' }, queue);
+
+		expect(result.content[0].text).toContain('http://localhost:9999');
+	});
+
+	it('runs the audit through the queue and renders the findings it gets back', async () => {
+		const store = createStore(path);
+		const queue = fakeQueue({ findings: [finding()] });
+
+		const result = await callTool(store, 'run_audit', { origin: 'http://localhost:5173' }, queue);
+
+		expect(queue.enqueued).toEqual([{ origin: 'http://localhost:5173', kind: 'audit', params: {} }]);
+		expect(result.content[0].text).toBe(
+			'[<img class="hero"> in Hero (at src/Hero.tsx:24:6)]\n' +
+				'  a11y critical — image-alt: Images must have alternate text',
+		);
+	});
+
+	it('says so when the audit finds nothing, distinct from never having run', async () => {
+		const store = createStore(path);
+		const queue = fakeQueue({ findings: [] });
+
+		const result = await callTool(store, 'run_audit', { origin: 'http://localhost:5173' }, queue);
+
+		expect(result.content[0].text).toBe('No hay hallazgos.');
+	});
+
+	it('requires an origin rather than filing a request nobody can ever claim', async () => {
+		const store = createStore(path);
+		const queue = fakeQueue({ findings: [] });
+
+		const result = await callTool(store, 'run_audit', {}, queue);
+
+		expect(queue.enqueued).toEqual([]);
+		expect(result.content[0].text).toContain('origin');
+	});
+
+	it('lists the findings a previous run_audit cached, without touching the queue again', async () => {
+		const store = createStore(path);
+		const auditQueue = fakeQueue({ findings: [finding()] });
+		await callTool(store, 'run_audit', { origin: 'http://localhost:5173' }, auditQueue);
+
+		const listQueue = fakeQueue({ findings: [{ id: 'should-not-be-seen' }] });
+		const result = await callTool(store, 'list_findings', { origin: 'http://localhost:5173' }, listQueue);
+
+		expect(listQueue.enqueued).toEqual([]);
+		expect(result.content[0].text).toContain('image-alt');
+	});
+
+	it('says an audit has not run yet rather than reporting a clean page', async () => {
+		const store = createStore(path);
+
+		const result = await callTool(store, 'list_findings', { origin: 'http://localhost:5173' });
+
+		expect(result.content[0].text).not.toBe('No hay hallazgos.');
+		expect(result.content[0].text.toLowerCase()).toContain('run_audit');
+	});
+
+	it('filters a cached list by finding kind', async () => {
+		const store = createStore(path);
+		const queue = fakeQueue({
+			findings: [
+				finding({ id: 'a', kind: 'a11y' }),
+				finding({ id: 'b', kind: 'layout', title: 'gap off scale', severity: null }),
+			],
+		});
+		await callTool(store, 'run_audit', { origin: 'http://localhost:5173' }, queue);
+
+		const result = await callTool(store, 'list_findings', {
+			origin: 'http://localhost:5173',
+			kind: 'layout',
+		});
+
+		expect(result.content[0].text).toContain('gap off scale');
+		expect(result.content[0].text).not.toContain('image-alt');
+	});
+
+	it('keeps two origins’ cached findings apart', async () => {
+		const store = createStore(path);
+		await callTool(
+			store,
+			'run_audit',
+			{ origin: 'http://localhost:5173' },
+			fakeQueue({ findings: [finding()] }),
+		);
+
+		const result = await callTool(store, 'list_findings', { origin: 'http://localhost:3000' });
+
+		expect(result.content[0].text.toLowerCase()).toContain('run_audit');
+	});
+
+	it('reads one element through inspect_element', async () => {
+		const store = createStore(path);
+		const queue = fakeQueue({ measurement: '[<button class="cta"> in Hero]\n  box — 100×40' });
+
+		const result = await callTool(
+			store,
+			'inspect_element',
+			{ origin: 'http://localhost:5173', selector: '.cta' },
+			queue,
+		);
+
+		expect(queue.enqueued).toEqual([
+			{ origin: 'http://localhost:5173', kind: 'inspect', params: { selector: '.cta' } },
+		]);
+		expect(result.content[0].text).toBe('[<button class="cta"> in Hero]\n  box — 100×40');
+	});
+
+	it('relays a selector error from the browser rather than inventing one', async () => {
+		const store = createStore(path);
+		const queue = fakeQueue({ error: 'Ningún elemento coincide con .nope' });
+
+		const result = await callTool(
+			store,
+			'inspect_element',
+			{ origin: 'http://localhost:5173', selector: '.nope' },
+			queue,
+		);
+
+		expect(result.content[0].text).toBe('Ningún elemento coincide con .nope');
+	});
+
+	it('names the origin when no tab answers an inspect_element request', async () => {
+		const store = createStore(path);
+		const queue = { enqueue: () => ({ id: '1' }), await: async () => null };
+
+		const result = await callTool(
+			store,
+			'inspect_element',
+			{ origin: 'http://localhost:5173', selector: '.cta' },
+			queue,
+		);
+
+		expect(result.content[0].text).toContain('Ninguna pestaña');
+		expect(result.content[0].text).toContain('http://localhost:5173');
+	});
+
+	it('measures the gap between two elements', async () => {
+		const store = createStore(path);
+		const queue = fakeQueue({ measurement: '[<button class="cta"> in Hero]\n  gap — 24px a <input>' });
+
+		const result = await callTool(
+			store,
+			'measure_gap',
+			{ origin: 'http://localhost:5173', selector: '.cta', to: '.email' },
+			queue,
+		);
+
+		expect(queue.enqueued).toEqual([
+			{
+				origin: 'http://localhost:5173',
+				kind: 'measure',
+				params: { selector: '.cta', to: '.email' },
+			},
+		]);
+		expect(result.content[0].text).toContain('gap — 24px');
+	});
+
+	it('names the origin when no tab answers a measure_gap request', async () => {
+		const store = createStore(path);
+		const queue = { enqueue: () => ({ id: '1' }), await: async () => null };
+
+		const result = await callTool(
+			store,
+			'measure_gap',
+			{ origin: 'http://localhost:5173', selector: '.cta', to: '.email' },
+			queue,
+		);
+
+		expect(result.content[0].text).toContain('Ninguna pestaña');
+	});
+
+	it('explains a missing queue instead of throwing when a second bridge holds the port', async () => {
+		// The losing daemon has no remote client for the queue, unlike the comment
+		// store — see the CLI wiring for the reasoning. Whatever the caller passes
+		// as the fourth argument, or omits, must never crash the tool call.
+		const store = createStore(path);
+
+		const result = await callTool(store, 'run_audit', { origin: 'http://localhost:5173' });
+
+		expect(result.content[0].text).not.toContain('Ninguna pestaña');
+		expect(result.content[0].text.toLowerCase()).toContain('otra');
+	});
+
+	it('declares an input schema requiring an origin for every measurement tool', () => {
+		for (const name of ['list_findings', 'run_audit', 'inspect_element', 'measure_gap']) {
+			const tool = TOOLS.find((candidate: { name: string }) => candidate.name === name);
+			expect(tool.inputSchema.required).toContain('origin');
+		}
 	});
 });
