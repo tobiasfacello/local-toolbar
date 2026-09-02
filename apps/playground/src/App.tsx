@@ -58,17 +58,26 @@ function LowContrast() {
 // the only off-scale or near-miss findings that fire are the ones each case
 // names, not incidental UA-stylesheet defaults picking up the tokens below.
 //
-// Deliberately only two tokens, not a --space-2 alongside them: a token's
-// value is matched against font-size too (the typography audit's "should be
-// var()" check doesn't know a token was meant for spacing), and 16px is also
-// this unstyled page's ambient body text size. A --space-2: 16px token turned
-// every ordinary paragraph on the page into an "off-scale-size" finding —
-// measured, not guessed, by adding and removing it and diffing the audit's
-// count. Real interaction, not part of any of the five cases below.
+// A --space-2 was dropped from an earlier draft (Task 10) because tokenFor
+// matched by value alone back then: --space-2: 16px collided with this
+// unstyled page's ambient 16px body text and turned every ordinary paragraph
+// into an "off-scale-size" finding — measured, not guessed, by adding and
+// removing it and diffing the audit's count.
+//
+// Task 23 fixed tokenFor to check what property a token is actually used
+// with, so --space-2 is back at 18px, referenced only through the
+// .guard-box-2 rule below — a real stylesheet declaration, not an inline
+// `style` prop, because tokenFor's evidence comes from parsing stylesheet
+// rules, not from reading elements' inline styles. GuardFixture (case 5) is
+// the one case that needs it; see its own comment for why.
 const AUDIT_TOKENS_CSS = `
 	:root {
 		--text-lg: 18px;
+		--space-2: 18px;
 		--space-3: 24px;
+	}
+	.guard-box-2 {
+		margin-right: var(--space-2);
 	}
 `;
 
@@ -170,14 +179,21 @@ function NearMissSizeFixture() {
 // only flags a gap once its neighbours agree on a different one (frequency
 // >= 2), so three boxes — two gaps, neither repeated — would stay silent on
 // its own and prove nothing about the guard. Four boxes give three real
-// edge-to-edge gaps of 24, 18, 24px (each margin matches an existing token,
-// so it can't trip off-scale on its own; the container is sized to exactly
-// fit content + margins, so justify-content has no free space left to
-// redistribute and the gaps are the margins, precisely). Without the guard
-// this is exactly the shape inconsistentGaps exists to catch — two 24s and
-// an 18, six inside MAX_GAP_DIFFERENCE. With it, justify-content:
-// space-between marks the spread deliberate, and this should stay
-// completely silent.
+// edge-to-edge gaps of 24, 18, 24px; the container is sized to exactly fit
+// content + margins, so justify-content has no free space left to
+// redistribute and the gaps are the margins, precisely.
+//
+// box2's 18px margin is var(--space-2) (the .guard-box-2 rule above) — a
+// real, correctly-typed token match, so offScaleValues stays silent on it
+// for the honest reason, not by accident. Before Task 23 this fixture's
+// silence secretly depended on tokenFor matching --text-lg — a *type*
+// token — by value alone, the exact collision Task 23 closed; the fixture
+// would have started emitting an off-scale-margin finding the moment that
+// landed, if left as it was. Now the guard fixture's silence rests on
+// exactly one thing: without justify-content: space-between marking the
+// spread deliberate, this is precisely the shape inconsistentGaps exists to
+// catch — two 24s and an 18, six inside MAX_GAP_DIFFERENCE — and the SPREAD
+// exemption in layout.ts is the only reason it stays completely silent.
 function GuardFixture() {
 	const boxStyle = { width: 40, height: 40, background: '#e8ecf1', border: '1px solid #b9c2cf' } as const;
 	return (
@@ -187,7 +203,7 @@ function GuardFixture() {
 			</h3>
 			<div style={{ display: 'flex', justifyContent: 'space-between', width: 234 }}>
 				<div style={{ ...boxStyle, marginRight: 24 }} />
-				<div style={{ ...boxStyle, marginRight: 18 }} />
+				<div className="guard-box-2" style={boxStyle} />
 				<div style={{ ...boxStyle, marginRight: 24 }} />
 				<div style={boxStyle} />
 			</div>
