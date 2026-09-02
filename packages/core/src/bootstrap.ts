@@ -1,7 +1,7 @@
 import { buildTokensCss } from '@local-toolbar/tokens';
 import type { Fiber } from 'bippy';
 import { getOwnerStack, getSource } from 'bippy/source';
-import { createEffect, createRoot, createSignal } from 'solid-js';
+import { createEffect, createRoot, createSignal, onCleanup } from 'solid-js';
 import { copyContexts, copyFindings, copyGuide } from './actions/copy.js';
 import { createEventFreeze } from './actions/freeze.js';
 import { openInEditor } from './actions/open-file.js';
@@ -406,32 +406,64 @@ const mountUi = (options: MountOptions): (() => void) => {
 	// -------------------------------------------------------------------- x-ray
 
 	// The elements x-ray is currently showing, or empty while it is off. Kept
-	// in sync with `store.xray()` by the effect below, so every code path that
-	// can turn x-ray off — Escape, hiding, disabling, not just the `X` key
-	// itself — drops the reference the same way.
+	// in sync with `store.xray()` and the mutation observer below, so every
+	// code path that can turn x-ray off — Escape, hiding, disabling, not just
+	// the `X` key itself — drops the reference (and the observer) the same way.
 	let xrayCache: Element[] = [];
+	// Set by the mutation observer below, read and cleared by `xrayRects` on
+	// the next paint. The walk never happens inside the observer callback
+	// itself — a page whose components remount on every HMR update would fire
+	// that callback hundreds of times a second, and re-walking the whole tree
+	// on each one is exactly the per-frame cost this design avoids elsewhere.
+	let xrayDirty = false;
 
 	/**
-	 * Walks the whole document once, via the same `pageElements` walk
-	 * `visibleElements` and the diagnostic tools use.
+	 * Caps how many elements x-ray will ever hold at once.
 	 *
-	 * The cost this avoids is the walk itself, not reading a rect: the effect
-	 * below runs it exactly once per toggle-on, never per frame. `xrayRects`
-	 * then re-reads `getBoundingClientRect` on this same cached list on every
-	 * paint, which is what keeps the outlines tracking scroll and resize
-	 * without ever re-querying the tree — a full `querySelectorAll('*')` on a
-	 * large page is what would make x-ray the slowest thing running on it.
+	 * The two costs `xrayRects`/`drawXray` pay per cached element, every
+	 * scheduled paint (scroll included, since `paint()` reschedules on every
+	 * `scroll` event): one `getBoundingClientRect` read and two `strokeRect`
+	 * calls. At 5,000 elements that is 5,000 rect reads and 10,000 canvas
+	 * strokes — comfortably inside a 16ms frame on ordinary hardware, and well
+	 * above what a typical page's connected, non-zero-size element count looks
+	 * like. Tens of thousands of nodes is exactly the scale where an uncapped
+	 * walk turns scrolling with x-ray on into a stall, which is the failure
+	 * this cap exists to rule out rather than merely soften.
 	 */
+	const XRAY_ELEMENT_CAP = 5000;
+
 	// `document`, not `document.body`: pinned by a test that spies on
 	// `document.querySelectorAll` specifically, and changing the root here
 	// would only trade one behaviorally-equivalent scope for another anyway.
 	const xrayElements = (): Element[] => pageElements(document, host);
 
-	const xrayRects = (): Rect[] =>
-		xrayCache
+	/**
+	 * Re-walks the tree into `xrayCache`, in document order, capped at
+	 * `XRAY_ELEMENT_CAP`.
+	 *
+	 * A capped run announces itself through the same toast every other mode
+	 * change in this file uses — silently drawing a subset would make x-ray
+	 * lie about the page's structure exactly when the page is complex enough
+	 * that the truth mattered most.
+	 */
+	const refreshXrayCache = (): void => {
+		const found = xrayElements();
+		xrayDirty = false;
+		if (found.length > XRAY_ELEMENT_CAP) {
+			xrayCache = found.slice(0, XRAY_ELEMENT_CAP);
+			announce(`X-ray: mostrando ${XRAY_ELEMENT_CAP} de ${found.length} elementos`);
+		} else {
+			xrayCache = found;
+		}
+	};
+
+	const xrayRects = (): Rect[] => {
+		if (xrayDirty) refreshXrayCache();
+		return xrayCache
 			.filter((element) => element.isConnected)
 			.map((element) => element.getBoundingClientRect())
 			.filter((rect) => rect.width > 0 && rect.height > 0);
+	};
 
 	const a11y = createA11yTool({ loadAxe, excludeHost: host });
 	const layout = createLayoutTool({ excludeHost: host });
@@ -1091,12 +1123,32 @@ const mountUi = (options: MountOptions): (() => void) => {
 			if (settings.hidden() || !settings.available()) host.setAttribute('data-lt-hidden', '');
 			else host.removeAttribute('data-lt-hidden');
 		});
-		// The one place `xrayCache` is written. Runs once per flip of `store.xray()`
-		// — never on a hover or scroll — so every way that boolean can end up false
-		// (the `X` key, but just as much `setActive(false)`'s whole cascade) drops
-		// the reference the same way, instead of each caller having to remember to.
+		// The one place `xrayCache` is (re)built from a real walk, and the only
+		// place the mutation observer that keeps it fresh gets created. Runs once
+		// per flip of `store.xray()` — never on a hover or scroll — so every way
+		// that boolean can end up false (the `X` key, but just as much
+		// `setActive(false)`'s whole cascade) tears the observer down the same
+		// way, instead of each caller having to remember to.
 		createEffect(() => {
-			xrayCache = store.xray() ? xrayElements() : [];
+			if (!store.xray()) {
+				xrayCache = [];
+				xrayDirty = false;
+				return;
+			}
+			refreshXrayCache();
+			// A dev server's HMR remounts components constantly — without this,
+			// the cache only ever shrinks (`.isConnected` filters out what's
+			// gone) and never sees what got added, so x-ray quietly goes stale
+			// the moment anything new renders. The callback only flips a flag;
+			// see `xrayRects` for where the actual re-walk happens.
+			const observer = new MutationObserver(() => {
+				xrayDirty = true;
+			});
+			observer.observe(document, { childList: true, subtree: true });
+			// Runs before the next toggle-on's run of this same effect, and on
+			// unmount — Solid's usual guarantee for a cleanup registered inside
+			// an effect. Either way, the observer never outlives the overlay.
+			onCleanup(() => observer.disconnect());
 		});
 		createCommentsView(comments, session, shadow, {
 			onSubmit: (body, attachments) => void submitComment(body, attachments),

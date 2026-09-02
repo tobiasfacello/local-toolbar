@@ -357,6 +357,171 @@ describe('mountOverlay', () => {
 		expect(walk.mock.calls.length).toBe(callsAfterOn);
 	});
 
+	/**
+	 * A minimal stand-in for a 2D context, covering every method any draw
+	 * function reachable from `paint()` calls. jsdom's real `getContext`
+	 * throws (see the tests above), which is exactly why nothing else in this
+	 * file can see past `paint()`'s early return — this is what lets a test
+	 * follow the x-ray path all the way through a real paint instead of only
+	 * up to the effect that caches the walk.
+	 */
+	const fakeCanvasContext = () => ({
+		setTransform: vi.fn(),
+		clearRect: vi.fn(),
+		fillRect: vi.fn(),
+		strokeRect: vi.fn(),
+		beginPath: vi.fn(),
+		moveTo: vi.fn(),
+		lineTo: vi.fn(),
+		stroke: vi.fn(),
+		fillText: vi.fn(),
+		measureText: vi.fn(() => ({ width: 0 })),
+		save: vi.fn(),
+		restore: vi.fn(),
+		roundRect: vi.fn(),
+		lineWidth: 0,
+		strokeStyle: '',
+		fillStyle: '',
+		font: '',
+		textAlign: '' as CanvasTextAlign,
+		textBaseline: '' as CanvasTextBaseline,
+	});
+
+	it('re-walks the tree on the next paint once the DOM mutates, instead of only ever shrinking', async () => {
+		// The cache used to be written once on toggle-on with nothing watching
+		// for more — a node added afterwards (exactly what HMR does constantly)
+		// stayed invisible until `X` was cycled off and on again.
+		//
+		// `requestAnimationFrame` is mocked to run its callback immediately
+		// rather than flushed with fake timers: jsdom starts a real animation-
+		// frame pump on the very first call any test in this file ever makes,
+		// and once that has happened — as it has, by this point, via `mount()`
+		// in earlier tests — no later `vi.useFakeTimers()` can make jsdom's
+		// already-running pump answer to the fake clock. Running the callback
+		// synchronously sidesteps that entirely.
+		vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+			cb(0);
+			return 0;
+		});
+
+		const ctx = fakeCanvasContext();
+		vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+			ctx as unknown as CanvasRenderingContext2D,
+		);
+
+		mount();
+		press('a', { altKey: true });
+
+		press('x'); // walk #1, and the toggle-on paint, both synchronous now
+
+		const walk = vi.spyOn(document, 'querySelectorAll');
+
+		// A node appearing after toggle-on, with a real size to draw.
+		const added = document.createElement('div');
+		added.getBoundingClientRect = () => ({ left: 0, top: 0, width: 10, height: 10 }) as DOMRect;
+		document.body.append(added);
+
+		// The observer callback fires on its own microtask, not synchronously.
+		await Promise.resolve();
+		await Promise.resolve();
+		// It must only have flagged the cache dirty — not re-walked on its own,
+		// which is the whole reason it stays cheap on a page mutating constantly.
+		expect(walk).not.toHaveBeenCalled();
+
+		// The next paint — triggered here by a scroll, the same listener the
+		// overlay canvas already had — is where the re-walk actually happens.
+		window.dispatchEvent(new Event('scroll'));
+
+		expect(walk).toHaveBeenCalled();
+		// And the new element is actually drawn, not merely found.
+		expect(ctx.strokeRect.mock.calls.length).toBeGreaterThan(0);
+	});
+
+	it('disconnects the mutation observer when X-ray turns off, and again on unmount', () => {
+		// A no-op `observe`: this test is only about the disconnect/observer
+		// lifecycle, not about what the observer actually watches — that half is
+		// covered by the re-walk test above.
+		const observe = vi.spyOn(MutationObserver.prototype, 'observe').mockImplementation(() => {});
+		const disconnect = vi.spyOn(MutationObserver.prototype, 'disconnect');
+
+		const dispose = mount();
+		press('a', { altKey: true });
+		// `watchAnchors` already owns one unrelated observer by this point (it
+		// watches for comments to re-anchor, started at mount regardless of
+		// x-ray) — count from here rather than assume x-ray's is the only one.
+		const observeAtRest = observe.mock.calls.length;
+		const disconnectAtRest = disconnect.mock.calls.length;
+
+		press('x'); // on: one new observer created and told to watch
+		expect(observe.mock.calls.length).toBe(observeAtRest + 1);
+		expect(disconnect.mock.calls.length).toBe(disconnectAtRest);
+
+		press('x'); // off: that observer is torn down
+		expect(disconnect.mock.calls.length).toBe(disconnectAtRest + 1);
+
+		press('x'); // on again: a fresh observer, not a reused dead one
+		expect(observe.mock.calls.length).toBe(observeAtRest + 2);
+
+		const disconnectBeforeDispose = disconnect.mock.calls.length;
+		dispose();
+		// Unmounting while still on must not leak the second observer either —
+		// this also tears down `watchAnchors`' own, so +2 here, not +1.
+		expect(disconnect.mock.calls.length).toBe(disconnectBeforeDispose + 2);
+	});
+
+	it('caps x-ray at 5000 elements and announces the cap instead of silently drawing a subset', () => {
+		openShadow();
+		mount();
+		const host = document.querySelector('[data-local-toolbar]') as HTMLElement;
+		const shadow = host.shadowRoot as ShadowRoot;
+
+		// Cheap synthetic nodes — the cap is about how many elements get walked
+		// into the cache, not about any of them having a real layout.
+		const fragment = document.createDocumentFragment();
+		for (let i = 0; i < 5100; i += 1) fragment.append(document.createElement('div'));
+		document.body.append(fragment);
+
+		press('a', { altKey: true });
+		press('x');
+
+		const toast = shadow.querySelector('.lt-toast') as HTMLElement;
+		expect(toast.hidden).toBe(false);
+		const match = toast.textContent?.match(/mostrando (\d+) de (\d+) elementos/);
+		expect(match).not.toBe(null);
+		expect(Number(match?.[1])).toBe(5000);
+		expect(Number(match?.[2])).toBeGreaterThan(5000);
+	});
+
+	it('toggles rulers with R while the inspector is on — and only rulers, not x-ray or anything the pill reflects', () => {
+		openShadow();
+		mount();
+		const host = document.querySelector('[data-local-toolbar]') as HTMLElement;
+		const shadow = host.shadowRoot as ShadowRoot;
+		const primary = shadow.querySelector('.lt-pill-primary') as HTMLElement;
+
+		press('a', { altKey: true });
+		const labelBeforeR = primary.getAttribute('aria-label');
+
+		// The two risks a copy-paste error between the freshly-added, identically
+		// shaped `toggleRulers`/`toggleXray` could produce: silently doing
+		// nothing, or actually running x-ray's DOM walk instead.
+		const walk = vi.spyOn(document, 'querySelectorAll');
+		const raf = vi.spyOn(window, 'requestAnimationFrame');
+		const rafCallsBeforeR = raf.mock.calls.length;
+
+		press('r');
+
+		// `rulers-view.ts`'s own paint effect is the only thing in the whole
+		// overlay that reads `store.rulers()` — pressing R must fire exactly
+		// that one effect: not zero (a no-op case label) and not paired with a
+		// DOM walk (which only `toggleXray`'s wiring would produce).
+		expect(raf.mock.calls.length).toBe(rafCallsBeforeR + 1);
+		expect(walk).not.toHaveBeenCalled();
+		// Rulers has no pill-visible effect at all — unlike freeze, measure or
+		// guiding, none of which this key should be able to reach either.
+		expect(primary.getAttribute('aria-label')).toBe(labelBeforeR);
+	});
+
 	// A plain (non-`PointerEvent`) `MouseEvent` still fires 'pointerdown'/'pointerup'
 	// listeners in jsdom — dispatch matches on the event's `type` string, not its
 	// constructor — and the guide handlers only ever read `clientX`/`clientY`/
