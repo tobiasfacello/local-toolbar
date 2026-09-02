@@ -29,6 +29,10 @@ export const createStore = () => {
 	// rects themselves are gathered outside the store (see bootstrap.ts) — this
 	// is only the on/off the rest of the overlay reacts to.
 	const [xray, setXray] = createSignal(false);
+	// `S`: whether the next drag on the page defines a region to screenshot.
+	// One-shot rather than a placed thing like a guide — a completed or
+	// abandoned drag turns this back off on its own (see bootstrap.ts).
+	const [capturingRegion, setCapturingRegion] = createSignal(false);
 
 	const clearSelection = () => setSelection([]);
 
@@ -98,6 +102,10 @@ export const createStore = () => {
 			// else here.
 			setRulers(false);
 			setXray(false);
+			// A capture mid-drag has nothing left to drag against once the
+			// inspector goes away — same cascade, one more thing it would
+			// otherwise leave stuck on.
+			setCapturingRegion(false);
 		}
 	};
 
@@ -130,6 +138,8 @@ export const createStore = () => {
 		setRulers,
 		xray,
 		setXray,
+		capturingRegion,
+		setCapturingRegion,
 	};
 };
 

@@ -1,4 +1,5 @@
 import { createEffect, onCleanup } from 'solid-js';
+import type { CommentRect } from '../comments/types.js';
 import { readBoxModel } from '../measure/box-model.js';
 import { relate } from '../measure/distance.js';
 import type { Rect } from '../measure/types.js';
@@ -11,6 +12,8 @@ export interface OverlayHandlers {
 	onClear: () => void;
 	/** Supplied from outside, not computed here — see bootstrap.ts's `xrayElements`. */
 	xrayRects: () => Rect[];
+	/** The rect a region-capture drag currently spans, viewport-relative — null outside a drag. */
+	regionDrag: () => CommentRect | null;
 }
 
 const LABEL_OFFSET_PX = 28;
@@ -111,6 +114,14 @@ export const createOverlayView = (
 			if (relation.horizontal) drawGap(ctx, relation.horizontal);
 			if (relation.vertical) drawGap(ctx, relation.vertical);
 		}
+
+		// Last, on top of everything: the region a screenshot drag is spanning
+		// right now. `drawHighlight` already draws the halo pair a rect needs to
+		// stay visible over any page background — reusing it here is what keeps
+		// this from needing a stroke style of its own. Zero radius: a dragged
+		// rect has no rounding to speak of, unlike an element's own corners.
+		const dragRect = handlers.regionDrag();
+		if (dragRect) drawHighlight(ctx, new DOMRect(dragRect.x, dragRect.y, dragRect.width, dragRect.height), 0);
 	};
 
 	const schedulePaint = () => requestAnimationFrame(paint);
@@ -120,6 +131,7 @@ export const createOverlayView = (
 		store.selection();
 		store.active();
 		store.measuring();
+		handlers.regionDrag();
 		store.comparing();
 		store.xray();
 		schedulePaint();

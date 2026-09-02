@@ -236,4 +236,27 @@ describe('createStore', () => {
 			});
 		});
 	});
+
+	describe('capturingRegion', () => {
+		it('starts off', () => {
+			createRoot((dispose) => {
+				const store = createStore();
+				expect(store.capturingRegion()).toBe(false);
+				dispose();
+			});
+		});
+
+		it('turning the inspector off also cancels a region capture in progress', () => {
+			createRoot((dispose) => {
+				const store = createStore();
+				store.setActive(true);
+				store.setCapturingRegion(true);
+
+				store.setActive(false);
+
+				expect(store.capturingRegion()).toBe(false);
+				dispose();
+			});
+		});
+	});
 });

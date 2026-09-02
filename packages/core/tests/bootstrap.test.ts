@@ -651,6 +651,147 @@ describe('mountOverlay', () => {
 		expect(writeText).toHaveBeenCalledWith(expect.stringContaining('guide vertical @ 400px'));
 		expect(writeText).toHaveBeenCalledWith(expect.stringContaining('1 elemento alinea'));
 	});
+
+	it('claims S only once the inspector is on, like R and X', () => {
+		mount();
+		const s = new KeyboardEvent('keydown', { key: 's', cancelable: true });
+		document.dispatchEvent(s);
+		expect(s.defaultPrevented).toBe(false);
+	});
+
+	it('yields S to typing, like the other bare-letter shortcuts', () => {
+		mount();
+		press('a', { altKey: true }); // the switch that owns 's' is gated on this
+		const input = document.createElement('input');
+		document.body.append(input);
+		const event = new KeyboardEvent('keydown', { key: 's', bubbles: true, cancelable: true });
+		input.dispatchEvent(event);
+		expect(event.defaultPrevented).toBe(false);
+	});
+
+	it('arms a region-capture drag with S — proven by the very next pointerdown claiming the gesture', () => {
+		// The risk a copy-paste error between S and any of its neighbouring
+		// letter cases would produce: S silently doing nothing, or claiming a
+		// pointerdown it was never supposed to. Pressing S has to be what turns
+		// this specific claim on, not something already true beforehand.
+		mount();
+		press('a', { altKey: true });
+
+		const before = pointer('pointerdown', 10, 10);
+		document.dispatchEvent(before);
+		expect(before.defaultPrevented).toBe(false);
+		document.dispatchEvent(pointer('pointerup', 10, 10));
+
+		press('s');
+
+		const after = pointer('pointerdown', 10, 10);
+		document.dispatchEvent(after);
+		expect(after.defaultPrevented).toBe(true);
+	});
+
+	it('turns capture mode back off after one drag, so a second drag does not also start a capture', () => {
+		mount();
+		press('a', { altKey: true });
+		press('s');
+
+		document.dispatchEvent(pointer('pointerdown', 10, 10));
+		document.dispatchEvent(pointer('pointermove', 90, 90));
+		document.dispatchEvent(pointer('pointerup', 90, 90));
+
+		const next = pointer('pointerdown', 10, 10);
+		document.dispatchEvent(next);
+		expect(next.defaultPrevented).toBe(false);
+	});
+
+	it('swallows the click a region-capture drag ends with, instead of also opening or selecting whatever was under it', () => {
+		// `capturingRegion` is already back off by the time this click fires —
+		// one-shot, unlike guiding — so this is the one case in the whole file
+		// where the click that follows a pointer drag cannot be told apart from
+		// an ordinary one by the store alone. Losing this guard would make S
+		// silently also act like a plain inspector click on every capture.
+		mount();
+		press('a', { altKey: true });
+		press('s');
+
+		document.dispatchEvent(pointer('pointerdown', 10, 10));
+		document.dispatchEvent(pointer('pointermove', 90, 90));
+		document.dispatchEvent(pointer('pointerup', 90, 90));
+
+		const click = new MouseEvent('click', {
+			clientX: 90,
+			clientY: 90,
+			bubbles: true,
+			cancelable: true,
+		});
+		document.dispatchEvent(click);
+
+		// `onClick` calls preventDefault unconditionally once past the
+		// `store.active()` gate for anything it actually handles — a click this
+		// guard let through would set this, suppressed one never does.
+		expect(click.defaultPrevented).toBe(false);
+	});
+
+	it('completes an S drag end to end: converts it to document space and reports the npm path honestly', async () => {
+		// No extension bridge is announced anywhere in this test file, so this
+		// exercises the real npm-path null return `capture-region.test.ts` pins
+		// in isolation — this is the proof the wiring actually reaches it.
+		openShadow();
+		mount();
+		const host = document.querySelector('[data-local-toolbar]') as HTMLElement;
+		const shadow = host.shadowRoot as ShadowRoot;
+
+		press('a', { altKey: true });
+		press('s');
+
+		document.dispatchEvent(pointer('pointerdown', 20, 30));
+		document.dispatchEvent(pointer('pointermove', 120, 130));
+		document.dispatchEvent(pointer('pointerup', 120, 130));
+
+		await Promise.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+
+		const toast = shadow.querySelector('.lt-toast') as HTMLElement;
+		expect(toast.hidden).toBe(false);
+		expect(toast.textContent).toContain('Captura no disponible sin la extensión');
+	});
+
+	it('leaves the drag rect alone below the threshold — a click that barely moved cancels, not captures', async () => {
+		openShadow();
+		mount();
+		const host = document.querySelector('[data-local-toolbar]') as HTMLElement;
+		const shadow = host.shadowRoot as ShadowRoot;
+
+		press('a', { altKey: true });
+		press('s');
+
+		document.dispatchEvent(pointer('pointerdown', 20, 30));
+		document.dispatchEvent(pointer('pointerup', 21, 30));
+
+		await Promise.resolve();
+		await Promise.resolve();
+
+		const toast = shadow.querySelector('.lt-toast') as HTMLElement;
+		expect(toast.hidden).toBe(true);
+	});
+
+	it('claims P regardless of whether the inspector is on', () => {
+		// Unlike S, a screen-sampled pixel has nothing to do with hover
+		// tracking — the native picker works standalone.
+		mount();
+		const p = new KeyboardEvent('keydown', { key: 'p', cancelable: true });
+		document.dispatchEvent(p);
+		expect(p.defaultPrevented).toBe(true);
+	});
+
+	it('yields P to typing, like the other bare-letter shortcuts', () => {
+		mount();
+		const input = document.createElement('input');
+		document.body.append(input);
+		const event = new KeyboardEvent('keydown', { key: 'p', bubbles: true, cancelable: true });
+		input.dispatchEvent(event);
+		expect(event.defaultPrevented).toBe(false);
+	});
 });
 
 describe('the command palette', () => {

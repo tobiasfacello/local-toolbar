@@ -48,6 +48,10 @@ export interface CommandDeps {
 	clearGuides: () => void;
 	/** The number of guides currently selected — gates both `copyGuide` and `clearGuides`. */
 	selectedGuideCount: () => number;
+	pickColor: () => void;
+	/** Whether this browser has an `EyeDropper` to open — Firefox and Safari do not. */
+	colorPickerAvailable: () => boolean;
+	toggleCaptureRegion: () => void;
 	toggleComments: () => void;
 	openCommentCount: () => number;
 	runAudit: () => void;
@@ -255,6 +259,35 @@ export const createCommands = (deps: CommandDeps): Command[] => [
 		enabled: () => deps.selectedGuideCount() > 0,
 		disabledReason: 'No hay guías seleccionadas',
 		run: deps.clearGuides,
+	},
+	{
+		id: 'pick-color',
+		title: 'Selector de color',
+		aliases: ['color', 'eyedropper', 'cuentagotas', 'hex', 'muestra', 'paleta'],
+		section: 'medición',
+		icon: 'pipette',
+		shortcut: 'P',
+		quick: false,
+		// Purely a browser-capability gate, not `inspectorActive` like its
+		// siblings above: the native picker takes over the whole screen and has
+		// no use for the inspector's own hover tracking.
+		enabled: deps.colorPickerAvailable,
+		disabledReason: 'No disponible en este navegador',
+		run: deps.pickColor,
+	},
+	{
+		id: 'capture-region',
+		title: 'Capturar una región',
+		aliases: ['screenshot', 'captura', 'imagen', 'recorte'],
+		section: 'medición',
+		icon: 'scan',
+		shortcut: 'S',
+		quick: false,
+		// Same reasoning as measure/rulers/x-ray/guides: arms the next drag,
+		// which only means anything with the inspector on.
+		enabled: deps.inspectorActive,
+		disabledReason: 'Necesita el inspector encendido',
+		run: deps.toggleCaptureRegion,
 	},
 	{
 		id: 'comment',

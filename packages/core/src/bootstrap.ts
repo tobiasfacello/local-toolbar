@@ -1,14 +1,16 @@
-import { buildTokensCss } from '@local-toolbar/tokens';
+import { buildTokensCss, contrastRatio } from '@local-toolbar/tokens';
 import type { Fiber } from 'bippy';
 import { getOwnerStack, getSource } from 'bippy/source';
 import { createEffect, createRoot, createSignal, onCleanup } from 'solid-js';
+import { captureRegion } from './actions/capture-region.js';
 import { copyContexts, copyFindings, copyGuide } from './actions/copy.js';
 import { createEventFreeze } from './actions/freeze.js';
 import { openInEditor } from './actions/open-file.js';
+import { pickColor } from './actions/pick-color.js';
 import { createComment, documentRect } from './comments/create.js';
 import { createPersistence } from './comments/persistence.js';
 import { createCommentSession } from './comments/session.js';
-import type { Attachment } from './comments/types.js';
+import type { Attachment, CommentRect } from './comments/types.js';
 import { createCommentStore, type CommentStore } from './comments/store.js';
 import { captureElement, createAgentTransport } from './comments/transport.js';
 import { watchAnchors } from './comments/watch.js';
@@ -222,6 +224,11 @@ const mountUi = (options: MountOptions): (() => void) => {
 	const [inspectReading, setInspectReading] = createSignal<InspectReading | null>(null);
 	const [toast, setToast] = createSignal<string | null>(null);
 	let toastTimer = 0;
+	// Viewport-relative, like every rect `overlay-view.ts` already paints —
+	// null outside a region-capture drag. Local rather than in `store`, the
+	// same reasoning `guideOrigin` below is: nothing but this file's own
+	// pointer handlers and the one view that paints it ever need to see it.
+	const [regionDrag, setRegionDrag] = createSignal<CommentRect | null>(null);
 	const resolverDeps = {
 		fiberForElement,
 		nearestComponentName,
@@ -403,6 +410,96 @@ const mountUi = (options: MountOptions): (() => void) => {
 		void copyGuide(guide, along);
 	};
 
+	// ------------------------------------------------------------ region capture
+
+	/** Below this a release is a click that changed nothing, not a capture. */
+	const REGION_DRAG_THRESHOLD = 4;
+
+	// The corner the drag started at, viewport-relative — null outside a drag.
+	// Same shape as `guideOrigin` above and for the same reason: only the
+	// handlers right below it ever read it.
+	let regionOrigin: { x: number; y: number } | null = null;
+
+	const regionRect = (a: { x: number; y: number }, b: { x: number; y: number }): CommentRect => ({
+		x: Math.min(a.x, b.x),
+		y: Math.min(a.y, b.y),
+		width: Math.abs(a.x - b.x),
+		height: Math.abs(a.y - b.y),
+	});
+
+	const resetRegionDrag = (): void => {
+		regionOrigin = null;
+		setRegionDrag(null);
+	};
+
+	// Set the moment a region gesture starts, read and cleared by `onClick`.
+	// `capturingRegion` cannot do this job itself: `onRegionPointerUp` below
+	// already turns it off (region capture is one-shot, unlike guiding, which
+	// stays on for several drags) before the click that follows a pointerdown
+	// and pointerup ever fires, so by the time `onClick` runs the store would
+	// already read as if no gesture had happened at all.
+	let regionClickPending = false;
+
+	/**
+	 * Turns a dragged rect into the document-space one `captureRegion` expects
+	 * and hands the result to the clipboard.
+	 *
+	 * Converted before the async round trip, not after: the extension crops
+	 * against `scrollX`/`scrollY` at capture time, so reading them now is what
+	 * keeps a scroll mid-request from shifting what a rect drawn against the
+	 * page a moment ago actually crops.
+	 */
+	const captureRegionAction = async (viewportRect: CommentRect): Promise<void> => {
+		const rect: CommentRect = {
+			x: viewportRect.x + window.scrollX,
+			y: viewportRect.y + window.scrollY,
+			width: viewportRect.width,
+			height: viewportRect.height,
+		};
+		const image = await captureRegion(rect);
+		if (!image) {
+			announce('Captura no disponible sin la extensión');
+			return;
+		}
+		try {
+			const blob = await (await fetch(image)).blob();
+			await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+			announce('Captura copiada al portapapeles');
+		} catch {
+			// A browser that answers a screenshot at all but refuses an image on
+			// the clipboard is rare enough not to be worth a manual-copy path of
+			// its own — see actions/copy.ts's cascade for why text gets one and
+			// this does not: there is nowhere useful to put a PNG by hand.
+			announce('No se pudo copiar la captura');
+		}
+	};
+
+	const onRegionPointerDown = guard((event: PointerEvent) => {
+		if (!store.capturingRegion() || event.composedPath().includes(host)) return;
+		event.preventDefault();
+		regionOrigin = { x: event.clientX, y: event.clientY };
+		setRegionDrag(regionRect(regionOrigin, regionOrigin));
+		regionClickPending = true;
+	});
+
+	const onRegionPointerMove = guard((event: PointerEvent) => {
+		if (!regionOrigin) return;
+		setRegionDrag(regionRect(regionOrigin, { x: event.clientX, y: event.clientY }));
+	});
+
+	const onRegionPointerUp = guard((event: PointerEvent) => {
+		if (!regionOrigin) return;
+		const rect = regionRect(regionOrigin, { x: event.clientX, y: event.clientY });
+		resetRegionDrag();
+		// One-shot: `S` arms the very next drag, not a mode that stays on for
+		// several in a row like guiding does — the natural way to change your
+		// mind about a screenshot is to just not drag very far, not to press a
+		// key to cancel first.
+		store.setCapturingRegion(false);
+		if (rect.width < REGION_DRAG_THRESHOLD || rect.height < REGION_DRAG_THRESHOLD) return;
+		void captureRegionAction(rect);
+	});
+
 	// -------------------------------------------------------------------- x-ray
 
 	// The elements x-ray is currently showing, or empty while it is off. Kept
@@ -540,6 +637,31 @@ const mountUi = (options: MountOptions): (() => void) => {
 		});
 	};
 
+	/**
+	 * Picks a colour and copies it — with the contrast it would have against
+	 * whatever is currently hovered, when there is one to check against.
+	 *
+	 * `EyeDropper` reports no coordinates, only the sample, so a pick has no
+	 * element of its own to compute a WCAG ratio for — the hovered element is
+	 * the one real reference point available, the same live state `T` already
+	 * reads through `sampleColor`. Without it a pick is just a hex string on
+	 * the clipboard; with it, it is one an agent can reason about the same way
+	 * the inspect panel already does.
+	 */
+	const pickColorAction = async (): Promise<void> => {
+		const value = await pickColor('hex');
+		if (!value) return;
+		const hovered = store.hovered();
+		const background = hovered?.isConnected ? sampleColor(hovered).background : null;
+		const text = background
+			? `${value} — contraste ${Math.round(contrastRatio(value, background) * 100) / 100}:1 sobre ${background}`
+			: value;
+		void navigator.clipboard?.writeText(text).catch(() => {
+			console.info(`[local-toolbar] ${text}`);
+		});
+		announce(`Color copiado — ${value}`);
+	};
+
 	const setCommenting = (on: boolean): void => {
 		if (on) document.documentElement.setAttribute(COMMENTING_ATTRIBUTE, '');
 		else document.documentElement.removeAttribute(COMMENTING_ATTRIBUTE);
@@ -564,6 +686,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 		// only the in-flight gesture tracked outside it, in case standing down
 		// happens mid-drag.
 		resetGuideDrag();
+		// Same reasoning, for the same kind of gesture: `setActive(false)` already
+		// turns `capturingRegion` off, but a drag already in flight needs its own
+		// local state cleared too.
+		resetRegionDrag();
 	};
 
 	const announce = (message: string): void => {
@@ -653,6 +779,9 @@ const mountUi = (options: MountOptions): (() => void) => {
 		clearGuides: (): void => {
 			store.removeGuides(store.selectedGuideIds());
 		},
+		toggleCaptureRegion: (): void => {
+			store.setCapturingRegion(!store.capturingRegion());
+		},
 		toggleComments: (): void => {
 			if (session.mode() === 'off') {
 				if (settings.hidden()) settings.setHidden(false);
@@ -682,6 +811,12 @@ const mountUi = (options: MountOptions): (() => void) => {
 		copyGuide: () => void buildGuideReport(),
 		clearGuides: actions.clearGuides,
 		selectedGuideCount: () => store.selectedGuideIds().length,
+		pickColor: () => void pickColorAction(),
+		// Checked once per render rather than cached at module load: a stub some
+		// other test in the same run installed on `window` should not leak into
+		// this one, and the real value never changes within a single page load.
+		colorPickerAvailable: () => Boolean((window as { EyeDropper?: unknown }).EyeDropper),
+		toggleCaptureRegion: actions.toggleCaptureRegion,
 		toggleComments: actions.toggleComments,
 		openCommentCount: () => comments.visible().length,
 		runAudit: () => void runAudit(),
@@ -825,6 +960,14 @@ const mountUi = (options: MountOptions): (() => void) => {
 				else void inspectOpenGraph();
 				return;
 			}
+			// Same tier as O: a screen-sampled pixel has nothing to do with the
+			// inspector's hover tracking, and the native picker takes over the
+			// whole browser regardless of what else is on here.
+			if (event.key === 'p' || event.key === 'P') {
+				event.preventDefault();
+				void pickColorAction();
+				return;
+			}
 		}
 
 		// Escape unwinds the comment flow one level at a time before anything else
@@ -944,6 +1087,12 @@ const mountUi = (options: MountOptions): (() => void) => {
 				actions.toggleXray();
 				return;
 			}
+			case 's':
+			case 'S': {
+				event.preventDefault();
+				actions.toggleCaptureRegion();
+				return;
+			}
 			case 'Backspace': {
 				// Silently does nothing with an empty selection, same as `T` with
 				// nothing hovered — a shortcut with no target is not an error.
@@ -985,6 +1134,14 @@ const mountUi = (options: MountOptions): (() => void) => {
 		// follows a pointer press-release must not also select or open whatever
 		// page element happened to be underneath it.
 		if (store.guiding()) return;
+
+		// Same reasoning, for the region-capture drag — but `capturingRegion`
+		// itself cannot be the check: unlike guiding it is already off again by
+		// the time this click fires (see `regionClickPending`'s own comment).
+		if (regionClickPending) {
+			regionClickPending = false;
+			return;
+		}
 
 		if (pointing()) {
 			event.preventDefault();
@@ -1059,6 +1216,13 @@ const mountUi = (options: MountOptions): (() => void) => {
 	// Same reasoning as `clearComparing`'s: a drag interrupted by losing window
 	// focus otherwise never sees the `pointerup` that would end it.
 	window.addEventListener('blur', resetGuideDrag);
+	document.addEventListener('pointerdown', onRegionPointerDown);
+	document.addEventListener('pointermove', onRegionPointerMove);
+	document.addEventListener('pointerup', onRegionPointerUp);
+	// Same reasoning as the guide drag's own blur listener: a capture drag
+	// interrupted by losing window focus otherwise never sees the `pointerup`
+	// that would end it, and is left armed for whatever drag happens next.
+	window.addEventListener('blur', resetRegionDrag);
 
 	let disposeView = () => {};
 	createRoot((dispose) => {
@@ -1066,6 +1230,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 			onCopy: () => void copyContexts(store.selection()),
 			onClear: () => store.clearSelection(),
 			xrayRects,
+			regionDrag,
 		});
 		// After the overlay view: a guide is meant to sit visually on top of the
 		// box model bands and highlight ring it draws, not under them.
@@ -1188,6 +1353,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 		document.removeEventListener('pointermove', onGuidePointerMove);
 		document.removeEventListener('pointerup', onGuidePointerUp);
 		window.removeEventListener('blur', resetGuideDrag);
+		document.removeEventListener('pointerdown', onRegionPointerDown);
+		document.removeEventListener('pointermove', onRegionPointerMove);
+		document.removeEventListener('pointerup', onRegionPointerUp);
+		window.removeEventListener('blur', resetRegionDrag);
 		resolver.cancel();
 		freeze.release();
 		setCommenting(false);

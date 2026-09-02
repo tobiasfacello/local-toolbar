@@ -20,6 +20,9 @@ const stubDeps = (overrides: Partial<CommandDeps> = {}): CommandDeps => ({
 	copyGuide: vi.fn(),
 	clearGuides: vi.fn(),
 	selectedGuideCount: () => 0,
+	pickColor: vi.fn(),
+	colorPickerAvailable: () => false,
+	toggleCaptureRegion: vi.fn(),
 	toggleComments: vi.fn(),
 	openCommentCount: () => 0,
 	runAudit: vi.fn(),
@@ -254,5 +257,48 @@ describe('createCommands', () => {
 		commands.find((c) => c.id === 'clear-guides')?.run();
 		expect(copyGuide).toHaveBeenCalledTimes(1);
 		expect(clearGuides).toHaveBeenCalledTimes(1);
+	});
+
+	it('gates the colour picker on browser support, not the inspector', () => {
+		// Unlike measure/rulers/x-ray/guides above: the native picker has
+		// nothing to do with hover tracking, so an inspector that is off must
+		// not be why this command is greyed out.
+		const disabled = createCommands(stubDeps({ colorPickerAvailable: () => false })).find(
+			(c) => c.id === 'pick-color',
+		);
+		expect(disabled?.shortcut).toBe('P');
+		expect(disabled?.enabled()).toBe(false);
+		expect(disabled?.disabledReason).toBeTruthy();
+
+		const enabled = createCommands(
+			stubDeps({ colorPickerAvailable: () => true, inspectorActive: () => false }),
+		).find((c) => c.id === 'pick-color');
+		expect(enabled?.enabled()).toBe(true);
+	});
+
+	it('runs pickColor for the colour picker command', () => {
+		const pickColor = vi.fn();
+		const deps = stubDeps({ pickColor, colorPickerAvailable: () => true });
+		createCommands(deps).find((c) => c.id === 'pick-color')?.run();
+		expect(pickColor).toHaveBeenCalledTimes(1);
+	});
+
+	it('offers region capture on S, gated on the inspector like measure', () => {
+		const disabled = createCommands(stubDeps()).find((c) => c.id === 'capture-region');
+		expect(disabled?.section).toBe('medición');
+		expect(disabled?.shortcut).toBe('S');
+		expect(disabled?.enabled()).toBe(false);
+
+		const enabled = createCommands(stubDeps({ inspectorActive: () => true })).find(
+			(c) => c.id === 'capture-region',
+		);
+		expect(enabled?.enabled()).toBe(true);
+	});
+
+	it('runs toggleCaptureRegion for the capture-region command', () => {
+		const toggleCaptureRegion = vi.fn();
+		const deps = stubDeps({ toggleCaptureRegion });
+		createCommands(deps).find((c) => c.id === 'capture-region')?.run();
+		expect(toggleCaptureRegion).toHaveBeenCalledTimes(1);
 	});
 });
