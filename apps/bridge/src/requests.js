@@ -30,14 +30,40 @@ export const createRequestQueue = ({ maxPending = DEFAULT_MAX_PENDING } = {}) =>
 	const requests = new Map();
 	/** @type {Map<string, { resolve: (value: unknown) => void, timer: NodeJS.Timeout }>} */
 	const waiters = new Map();
+	/**
+	 * Ids evicted before anything ever called await on them.
+	 *
+	 * A waiter already registered when its entry is evicted gets woken on the
+	 * spot — there is nothing left for it to wait for. But eviction can just as
+	 * easily land in the gap before await is ever called (any async pause
+	 * between enqueue and await, or a burst of concurrent enqueues that trips
+	 * the cap), and there is no waiter there to wake. Without this, that later
+	 * await finds no request and no waiter and falls into the normal timeout
+	 * branch — resolving null correctly, but only after the full timeout, for
+	 * an id the queue already knows nobody will ever answer. Bounded the same
+	 * way the queue itself is: the oldest tombstone is dropped once there are
+	 * more than maxPending of them, so a caller that enqueues without ever
+	 * awaiting cannot grow this set without bound either.
+	 *
+	 * @type {Set<string>}
+	 */
+	const tombstones = new Set();
+
+	const tombstone = (id) => {
+		tombstones.add(id);
+		if (tombstones.size > maxPending) {
+			tombstones.delete(tombstones.values().next().value);
+		}
+	};
 
 	/** Resolves whoever is waiting on this id, if anyone is, and stops its timer. */
 	const wake = (id, result) => {
 		const waiter = waiters.get(id);
-		if (!waiter) return;
+		if (!waiter) return false;
 		clearTimeout(waiter.timer);
 		waiters.delete(id);
 		waiter.resolve(result);
+		return true;
 	};
 
 	/** The backstop for a caller that enqueues and never awaits. */
@@ -46,8 +72,9 @@ export const createRequestQueue = ({ maxPending = DEFAULT_MAX_PENDING } = {}) =>
 		if (oldest === undefined) return;
 		// Resolve to null rather than leaving a waiter to time out on its own —
 		// the entry backing it is gone either way, so there is nothing left to
-		// wait for.
-		wake(oldest, null);
+		// wait for. Only when nobody is waiting yet does the eviction need to
+		// leave a tombstone behind for the await that has not happened yet.
+		if (!wake(oldest, null)) tombstone(oldest);
 		requests.delete(oldest);
 	};
 
@@ -108,6 +135,17 @@ export const createRequestQueue = ({ maxPending = DEFAULT_MAX_PENDING } = {}) =>
 				if (request?.settled) {
 					requests.delete(id);
 					resolve(request.result);
+					return;
+				}
+
+				// The queue already knows this id is never getting an answer — it was
+				// dropped to make room before anyone asked for it. Saying so now is the
+				// whole point of the tombstone: without it this is indistinguishable
+				// from a request still in flight, and resolves null only after waiting
+				// out the full timeout instead of immediately.
+				if (tombstones.has(id)) {
+					tombstones.delete(id);
+					resolve(null);
 					return;
 				}
 

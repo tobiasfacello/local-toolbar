@@ -87,6 +87,52 @@ describe('createRequestQueue', () => {
 		expect(ids).toHaveLength(2);
 	});
 
+	it('wakes an already-registered waiter immediately when its entry gets evicted', async () => {
+		const queue = createRequestQueue({ maxPending: 1 });
+		const { id: first } = queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+		// A long timeout, deliberately: this only proves anything if resolving
+		// null took nowhere near it.
+		const waiting = queue.await(first, 5000);
+
+		const start = Date.now();
+		queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} }); // trips the cap
+
+		expect(await waiting).toBeNull();
+		expect(Date.now() - start).toBeLessThan(200);
+	});
+
+	it('resolves immediately for an id evicted before await was ever called on it', async () => {
+		// The gap this covers: any async pause between enqueue and await, or a
+		// burst of concurrent enqueues, can trip the cap before a waiter for the
+		// evicted id exists to be woken. Without a tombstone, await() later finds
+		// nothing to say "already gone" and waits out the full timeout instead.
+		const queue = createRequestQueue({ maxPending: 1 });
+		const { id: first } = queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+		queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} }); // evicts `first` unwatched
+
+		const start = Date.now();
+		expect(await queue.await(first, 5000)).toBeNull();
+		expect(Date.now() - start).toBeLessThan(200);
+	});
+
+	it('bounds the tombstone set the same way it bounds the queue itself', async () => {
+		const queue = createRequestQueue({ maxPending: 2 });
+		const { id: first } = queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+		// Evicts `first` (no waiter yet), then evicts enough further entries to
+		// push `first`'s own tombstone back out of the bounded set.
+		queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+		queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+		queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+		queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+
+		const start = Date.now();
+		expect(await queue.await(first, 50)).toBeNull();
+		// The tombstone aged out, so this had to fall through to the real timer
+		// instead of short-circuiting — proof the tombstone set does not grow
+		// without bound either.
+		expect(Date.now() - start).toBeGreaterThanOrEqual(45);
+	});
+
 	it('clears the timeout when the browser answers before it fires', async () => {
 		// A timer left running after its promise has already settled is a leak in
 		// waiting: it holds the process open for nothing and does needless work
