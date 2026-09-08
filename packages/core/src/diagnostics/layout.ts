@@ -153,13 +153,23 @@ const MIN_EDGE = 4;
  * Silent when the page declares no tokens at all: without a scale there is
  * nothing to be off, and reporting every padding on an unstyled page would bury
  * the findings that mean something.
+ *
+ * Silent for the same reason when the page's spacing scale is generated rather
+ * than enumerated. Tailwind v4 declares one `--spacing: 0.25rem` and writes
+ * every utility as `calc(var(--spacing) * 4)`, so there is no `--space-4` for
+ * 16px to match: measured on a correct 45-element v4 page, 30 `fuera de la
+ * escala` findings, four per padded element, every one false. The premise this
+ * function is built on — that a scale can be enumerated — simply does not hold
+ * there, and an auditor that stays quiet where it cannot know is worth more
+ * than one that guesses. The tool below says so out loud, so the silence stays
+ * distinguishable from a clean page.
  */
 export const offScaleValues = (
 	edges: EdgeSizes,
 	property: 'padding' | 'margin',
 	index: TokenIndex,
 ): OffScale[] => {
-	if (index.byValue.size === 0) return [];
+	if (index.byValue.size === 0 || index.spaceBase !== null) return [];
 	const found: OffScale[] = [];
 	for (const side of ['top', 'right', 'bottom', 'left'] as const) {
 		const size = edges[side];
@@ -179,6 +189,14 @@ export interface LayoutOptions {
 	/** Excluded from the walk: the overlay must not audit itself. */
 	excludeHost: Element;
 	view?: Window;
+	/**
+	 * Told what this scan could not judge, in the user's language.
+	 *
+	 * Not "layout failed": alignment and gaps are still measured and still
+	 * reported. It is the one part of the audit that went quiet, and a zero
+	 * nobody can explain is indistinguishable from a dead auditor.
+	 */
+	onSuppressed?: (reason: string) => void;
 }
 
 const toRect = (element: Element): Rect => {
@@ -192,7 +210,11 @@ const toRect = (element: Element): Rect => {
  */
 const MIN_SIZE = 8;
 
-export const createLayoutTool = ({ excludeHost, view = window }: LayoutOptions): DiagnosticTool => ({
+export const createLayoutTool = ({
+	excludeHost,
+	view = window,
+	onSuppressed,
+}: LayoutOptions): DiagnosticTool => ({
 	kind: 'layout',
 	resolution: 'lazy',
 	label: 'Layout',
@@ -200,6 +222,15 @@ export const createLayoutTool = ({ excludeHost, view = window }: LayoutOptions):
 	async start(emit) {
 		const scan = (): void => {
 			const index = readTokens(view.document, view);
+			// Says what was measured — this page multiplies this token — rather than
+			// what it implies about the whole design system, which one declaration
+			// is not enough to know.
+			if (index.spaceBase !== null) {
+				onSuppressed?.(
+					`no revisó la escala de espaciado: la página la calcula multiplicando ` +
+						`var(${index.spaceBase}), y una escala generada así no se puede enumerar`,
+				);
+			}
 			const findings: Finding[] = [];
 
 			for (const container of pageElements(view.document.body, excludeHost)) {

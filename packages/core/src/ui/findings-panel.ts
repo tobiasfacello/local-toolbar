@@ -13,7 +13,12 @@ export interface FindingsPanelSource {
 	setActiveKind: (kind: FindingKind | null) => void;
 	/** A tab's count regardless of the severity filter — null asks for every audited kind combined. */
 	countFor: (kind: FindingKind | null) => number;
-	/** Reasons a tool could not run, keyed by kind — what makes an empty tab distinguishable from a clean one. */
+	/**
+	 * What each tool could not answer, keyed by kind — a tool that never ran, or
+	 * one question inside an audit that did. This is what makes an empty tab
+	 * distinguishable from a clean one. Each reason is a clause the tool's own
+	 * label completes, so the tool phrases its own limitation.
+	 */
 	unavailable: Accessor<Map<FindingKind, string>>;
 	/** Reveals a finding's element on the page and, when known, opens its source. */
 	onSelect: (finding: Finding) => void;
@@ -110,7 +115,7 @@ export const createFindingsPanel = (source: FindingsPanelSource, root: ShadowRoo
 		unavailableList.replaceChildren();
 		unavailableList.hidden = reasons.size === 0;
 		for (const [kind, reason] of reasons) {
-			unavailableList.append(element('p', 'lt-note', `${labelFor(kind)} no pudo correr — ${reason}`));
+			unavailableList.append(element('p', 'lt-note', `${labelFor(kind)} ${reason}`));
 		}
 	});
 
@@ -119,7 +124,7 @@ export const createFindingsPanel = (source: FindingsPanelSource, root: ShadowRoo
 		const found = source.findings();
 		issues.replaceChildren();
 
-		// An empty *specific* tab whose tool never ran is not "clean" — the
+		// An empty *specific* tab whose tool could not answer is not "clean" — the
 		// banner above already says why, and repeating "no problems" under it
 		// would contradict it. "Todos" stays a genuine clean read even when one
 		// tool is unavailable: the other two still ran and found nothing.

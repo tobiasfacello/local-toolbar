@@ -14,6 +14,18 @@ export interface TokenIndex {
 	 * rules named via `var()` has no entry here at all — see `tokenFor`.
 	 */
 	usedWith: Map<string, Set<string>>;
+	/**
+	 * The token the page multiplies to produce its spacing, when it does one —
+	 * Tailwind v4's single `--spacing: 0.25rem` behind every
+	 * `calc(var(--spacing) * 4)`. Null on a page that enumerates its scale step
+	 * by step.
+	 *
+	 * A generative scale cannot be enumerated: there is no `--space-4` for 16px
+	 * to match, so `byValue` answers nothing for values that are perfectly on
+	 * scale. Naming the base is what lets `offScaleValues` say it cannot know,
+	 * instead of reporting every correct padding on the page.
+	 */
+	spaceBase: string | null;
 }
 
 const normalise = (value: string): string => value.trim();
@@ -73,6 +85,31 @@ const VAR_REFERENCE = /var\(\s*(--[a-zA-Z0-9_-]+)/g;
 const DECLARATION = /([-\w]+)\s*:([^;]*)/g;
 
 /**
+ * A token being multiplied, in either operand order. Only ever tested against a
+ * spacing property, where multiplication means one thing: the page generates
+ * that scale rather than declaring its steps.
+ */
+const MULTIPLIED_TOKEN = /var\(\s*(--[\w-]+)\s*\)\s*\*|\*\s*var\(\s*(--[\w-]+)\s*\)/;
+
+/**
+ * Collapses margin/padding/gap longhands onto one "space" pool, since a
+ * design system keeps a single spacing scale regardless of which side of the
+ * box a value names — a token used via `padding-left` should still answer a
+ * `margin` question. Typography properties are left as themselves on
+ * purpose: `font-size` and `line-height` are conventionally *separate*
+ * scales (a type-scale token and a leading token can land on the same
+ * number without meaning the same thing), and folding them into one group
+ * would reopen the exact bug this module exists to close, one property pair
+ * later.
+ */
+const propertyGroup = (property: string): string => {
+	if (property === 'margin' || property.startsWith('margin-')) return 'space';
+	if (property === 'padding' || property.startsWith('padding-')) return 'space';
+	if (property === 'gap' || property === 'row-gap' || property === 'column-gap') return 'space';
+	return property;
+};
+
+/**
  * Every custom property the page declares, indexed both ways, plus which
  * ordinary properties actually reached a value through each one.
  *
@@ -86,6 +123,10 @@ const DECLARATION = /([-\w]+)\s*:([^;]*)/g;
  * one token's purpose leak into another's through a chain neither `tokenFor`
  * caller is asking about.
  *
+ * The same walk also answers whether the page multiplies a token into its
+ * spacing rather than declaring each step — see `spaceBase`, which is read off
+ * the very declarations this pass is already looking at.
+ *
  * Which rules count is `eachStyleRule`'s decision, shared with the typography
  * reader: notably a `@media` block that does not apply here declares nothing
  * this index may claim, since a token that resolves to nothing at the current
@@ -94,8 +135,13 @@ const DECLARATION = /([-\w]+)\s*:([^;]*)/g;
 export const readTokens = (root: Document = document, view: Window = window): TokenIndex => {
 	const byName = new Map<string, string>();
 	const usedWith = new Map<string, Set<string>>();
+	let spaceBase: string | null = null;
 
 	const recordUsage = (property: string, value: string): void => {
+		if (propertyGroup(property) === 'space' && spaceBase === null) {
+			const multiplied = MULTIPLIED_TOKEN.exec(value);
+			if (multiplied) spaceBase = multiplied[1] ?? multiplied[2];
+		}
 		for (const match of value.matchAll(VAR_REFERENCE)) {
 			const name = match[1];
 			const properties = usedWith.get(name);
@@ -152,25 +198,7 @@ export const readTokens = (root: Document = document, view: Window = window): To
 		if (px !== null && px !== value) record(px, name);
 	}
 
-	return { byName, byValue, usedWith };
-};
-
-/**
- * Collapses margin/padding/gap longhands onto one "space" pool, since a
- * design system keeps a single spacing scale regardless of which side of the
- * box a value names — a token used via `padding-left` should still answer a
- * `margin` question. Typography properties are left as themselves on
- * purpose: `font-size` and `line-height` are conventionally *separate*
- * scales (a type-scale token and a leading token can land on the same
- * number without meaning the same thing), and folding them into one group
- * would reopen the exact bug this module exists to close, one property pair
- * later.
- */
-const propertyGroup = (property: string): string => {
-	if (property === 'margin' || property.startsWith('margin-')) return 'space';
-	if (property === 'padding' || property.startsWith('padding-')) return 'space';
-	if (property === 'gap' || property === 'row-gap' || property === 'column-gap') return 'space';
-	return property;
+	return { byName, byValue, usedWith, spaceBase };
 };
 
 /**

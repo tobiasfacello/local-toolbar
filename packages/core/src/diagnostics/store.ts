@@ -23,7 +23,12 @@ export const createFindingsStore = () => {
 	const [findings, setFindings] = createSignal<Finding[]>([]);
 	const [filter, setFilter] = createSignal<SeverityFilter>('all');
 	const [activeKind, setActiveKind] = createSignal<FindingKind | null>(null);
-	/** Reasons keyed by tool, for tools that could not start. */
+	/**
+	 * What each tool could not answer, keyed by tool: one that failed to start at
+	 * all, or one that ran and had to leave part of its audit unjudged. Phrased
+	 * by whoever knows why, since only they can say it in a way a reader can act
+	 * on.
+	 */
 	const [unavailable, setUnavailable] = createSignal<Map<FindingKind, string>>(new Map());
 
 	/**

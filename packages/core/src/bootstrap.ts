@@ -598,7 +598,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 	};
 
 	const a11y = createA11yTool({ loadAxe, excludeHost: host });
-	const layout = createLayoutTool({ excludeHost: host });
+	const layout = createLayoutTool({
+		excludeHost: host,
+		onSuppressed: (reason) => findings.markUnavailable('layout', reason),
+	});
 	const typography = createTypographyTool({ excludeHost: host });
 
 	/**
@@ -619,9 +622,13 @@ const mountUi = (options: MountOptions): (() => void) => {
 			// read the DOM directly and have nothing to load in the first place —
 			// so unlike this catch, it does not return.
 			const reason = error instanceof Error ? error.message : String(error);
-			findings.markUnavailable('a11y', reason);
+			findings.markUnavailable('a11y', `no pudo correr — ${reason}`);
 			console.info(`[local-toolbar] accessibility audit unavailable — ${reason}`);
 		}
+		// Same reason as the a11y clear above: the note the layout tool leaves
+		// describes this page as it is now, and a page whose CSS changed between
+		// scans must not keep the previous one.
+		findings.clearUnavailable('layout');
 		await layout.start((batch) => findings.merge(batch));
 		await typography.start((batch) => findings.merge(batch));
 		// resolveContext, not the hover resolver: a batch has no stale entries to

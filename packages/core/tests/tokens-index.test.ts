@@ -216,6 +216,33 @@ describe('readTokens', () => {
 		expect(readTokens().usedWith.has('--space-3')).toBe(false);
 	});
 
+	it('names the token a page multiplies to generate its spacing', () => {
+		// Tailwind v4 declares one base and generates every step from it, so
+		// there is no `--space-4` for 16px to match. Detected structurally, by
+		// the multiplication itself: `--spacing` is a convention, not a contract.
+		styleSheet(':root { --spacing: 0.25rem; }');
+		styleSheet('.p-4 { padding: calc(var(--spacing) * 4); }');
+
+		expect(readTokens().spaceBase).toBe('--spacing');
+	});
+
+	it('names no base when the page multiplies a token outside the space group', () => {
+		styleSheet(':root { --ratio: 4px; }');
+		styleSheet('.tall { height: calc(var(--ratio) * 12); }');
+
+		expect(readTokens().spaceBase).toBeNull();
+	});
+
+	it('names no base on a page whose smallest token is only a hairline', () => {
+		// "The smallest positive length token" would read `--border-hairline` as
+		// the base and silently switch the off-scale auditor off on every page
+		// that declares one.
+		styleSheet(':root { --border-hairline: 1px; --space-4: 1rem; }');
+		styleSheet('.card { padding: var(--space-4); border-top: var(--border-hairline) solid; }');
+
+		expect(readTokens().spaceBase).toBeNull();
+	});
+
 	it('indexes a token declared inside a @media block that applies here', () => {
 		styleSheet('@media (min-width: 1px) { :root { --narrow: 4px; } }');
 
@@ -259,19 +286,19 @@ describe('readTokens', () => {
 
 describe('tokenFor', () => {
 	it('names the token that explains a value', () => {
-		const index = { byName: new Map(), byValue: new Map([['24px', ['--space-3']]]), usedWith: new Map() };
+		const index = { byName: new Map(), byValue: new Map([['24px', ['--space-3']]]), usedWith: new Map(), spaceBase: null };
 
 		expect(tokenFor(index, '24px', 'padding')).toBe('--space-3');
 	});
 
 	it('normalises whitespace before looking up', () => {
-		const index = { byName: new Map(), byValue: new Map([['24px', ['--space-3']]]), usedWith: new Map() };
+		const index = { byName: new Map(), byValue: new Map([['24px', ['--space-3']]]), usedWith: new Map(), spaceBase: null };
 
 		expect(tokenFor(index, '  24px ', 'padding')).toBe('--space-3');
 	});
 
 	it('answers null when no token has that value', () => {
-		const index = { byName: new Map(), byValue: new Map([['24px', ['--space-3']]]), usedWith: new Map() };
+		const index = { byName: new Map(), byValue: new Map([['24px', ['--space-3']]]), usedWith: new Map(), spaceBase: null };
 
 		expect(tokenFor(index, '23px', 'padding')).toBeNull();
 	});
@@ -284,6 +311,7 @@ describe('tokenFor', () => {
 			byName: new Map(),
 			byValue: new Map([['16px', ['--space-2']]]),
 			usedWith: new Map([['--space-2', new Set(['padding'])]]),
+			spaceBase: null,
 		};
 
 		expect(tokenFor(index, '16px', 'font-size')).toBeNull();
@@ -296,6 +324,7 @@ describe('tokenFor', () => {
 			byName: new Map(),
 			byValue: new Map([['16px', ['--space-2']]]),
 			usedWith: new Map([['--space-2', new Set(['padding'])]]),
+			spaceBase: null,
 		};
 
 		expect(tokenFor(index, '16px', 'margin')).toBe('--space-2');
@@ -310,6 +339,7 @@ describe('tokenFor', () => {
 			byName: new Map(),
 			byValue: new Map([['18px', ['--leading-tight']]]),
 			usedWith: new Map([['--leading-tight', new Set(['line-height'])]]),
+			spaceBase: null,
 		};
 
 		expect(tokenFor(index, '18px', 'font-size')).toBeNull();
@@ -321,7 +351,7 @@ describe('tokenFor', () => {
 		// today it matches by value alone, and it is the common case for the
 		// exact finding this powers ("18px is hardcoded; --text-lg already
 		// covers it" only fires for a token nobody referenced yet).
-		const index = { byName: new Map(), byValue: new Map([['18px', ['--text-lg']]]), usedWith: new Map() };
+		const index = { byName: new Map(), byValue: new Map([['18px', ['--text-lg']]]), usedWith: new Map(), spaceBase: null };
 
 		expect(tokenFor(index, '18px', 'font-size')).toBe('--text-lg');
 		expect(tokenFor(index, '18px', 'margin')).toBe('--text-lg');
@@ -332,6 +362,7 @@ describe('tokenFor', () => {
 			byName: new Map(),
 			byValue: new Map([['18px', ['--text-lg', '--space-2']]]),
 			usedWith: new Map([['--space-2', new Set(['margin-right'])]]),
+			spaceBase: null,
 		};
 
 		expect(tokenFor(index, '18px', 'margin')).toBe('--space-2');

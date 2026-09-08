@@ -139,7 +139,7 @@ describe('inconsistentGaps', () => {
 });
 
 describe('offScaleValues', () => {
-	const index = { byName: new Map(), byValue: new Map([['24px', ['--space-3']]]), usedWith: new Map() };
+	const index = { byName: new Map(), byValue: new Map([['24px', ['--space-3']]]), usedWith: new Map(), spaceBase: null };
 
 	it('reports a padding that matches no token', () => {
 		const found = offScaleValues({ top: 22, right: 0, bottom: 0, left: 0 }, 'padding', index);
@@ -180,7 +180,7 @@ describe('offScaleValues', () => {
 	});
 
 	it('says nothing at all when the page declares no tokens', () => {
-		const empty = { byName: new Map(), byValue: new Map(), usedWith: new Map() };
+		const empty = { byName: new Map(), byValue: new Map(), usedWith: new Map(), spaceBase: null };
 
 		expect(offScaleValues({ top: 22, right: 0, bottom: 0, left: 0 }, 'padding', empty)).toEqual([]);
 	});
@@ -199,6 +199,39 @@ describe('offScaleValues', () => {
 		expect(offScaleValues({ top: 24, right: 0, bottom: 24, left: 0 }, 'margin', rem)).toEqual([]);
 	});
 
+	it('says nothing about the space group when the page generates its scale', () => {
+		// Measured on a correct 45-element Tailwind v4 page: 30 `fuera de la
+		// escala` findings, four per padded element, every one false. The scale is
+		// one `--spacing` multiplied per utility, so there is no `--space-4` for
+		// 16px to match and this function's premise — that a scale can be
+		// enumerated — does not hold. Silence is the only honest answer left.
+		document.head.replaceChildren();
+		styleSheet(':root { --spacing: 0.25rem; }');
+		styleSheet('.p-4 { padding: calc(var(--spacing) * 4); }');
+
+		const generative = readTokens();
+
+		expect(offScaleValues({ top: 13, right: 16, bottom: 13, left: 16 }, 'padding', generative)).toEqual(
+			[],
+		);
+		expect(offScaleValues({ top: 22, right: 0, bottom: 0, left: 0 }, 'margin', generative)).toEqual([]);
+	});
+
+	it('still measures against an enumerated scale on a page that has a hairline token', () => {
+		// The suppression must key on the multiplication, not on the smallest
+		// length the page declares: a `--border-hairline: 1px` read as a base
+		// would switch this auditor off wherever one exists.
+		document.head.replaceChildren();
+		styleSheet(':root { --border-hairline: 1px; --space-4: 1rem; }');
+		styleSheet('.card { padding: var(--space-4); border-top: var(--border-hairline) solid; }');
+
+		const enumerated = readTokens();
+
+		expect(offScaleValues({ top: 13, right: 0, bottom: 0, left: 0 }, 'padding', enumerated)).toEqual([
+			{ side: 'top', property: 'padding', value: '13px' },
+		]);
+	});
+
 	it('reports a margin whose matching value is a token used only for a different kind of property', () => {
 		// The false-positive guard fixture's own bug (Task 23, Part 3): a
 		// spacing check must not be satisfied by a token it can prove is a
@@ -207,6 +240,7 @@ describe('offScaleValues', () => {
 			byName: new Map(),
 			byValue: new Map([['18px', ['--text-lg']]]),
 			usedWith: new Map([['--text-lg', new Set(['font-size'])]]),
+			spaceBase: null,
 		};
 
 		const found = offScaleValues({ top: 0, right: 18, bottom: 0, left: 0 }, 'margin', typeIndex);
@@ -293,5 +327,35 @@ describe('createLayoutTool', () => {
 		const scales = emitted.filter((finding) => finding.id.startsWith('layout:scale:'));
 		expect(scales).toHaveLength(2);
 		expect(scales[0].id).not.toBe(scales[1].id);
+	});
+
+	it('says why it left the spacing scale alone instead of just going quiet', async () => {
+		// A zero nobody can explain is indistinguishable from a dead auditor, and
+		// this page is exactly the one that produces it: every padding is correct
+		// and none of them can be checked.
+		styleSheet(':root { --spacing: 0.25rem; }');
+		styleSheet('.p-4 { padding: calc(var(--spacing) * 4); }');
+
+		const container = document.createElement('div');
+		const cards = [0, 200].map((left) => {
+			const card = document.createElement('div');
+			card.className = 'p-4';
+			card.style.paddingTop = '13px';
+			stubRect(card, { left, top: 0, width: 50, height: 20 });
+			return card;
+		});
+		container.append(...cards);
+		document.body.append(container);
+
+		const excludeHost = document.createElement('div');
+		const emitted: Finding[] = [];
+		const skipped: string[] = [];
+		await createLayoutTool({ excludeHost, onSuppressed: (reason) => skipped.push(reason) }).start(
+			(batch) => emitted.push(...batch),
+		);
+
+		expect(emitted.filter((finding) => finding.id.startsWith('layout:scale:'))).toEqual([]);
+		expect(skipped).toHaveLength(1);
+		expect(skipped[0]).toContain('--spacing');
 	});
 });
