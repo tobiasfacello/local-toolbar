@@ -43,20 +43,83 @@ interface Candidate {
 const PSEUDO_ELEMENT = /::[\w-]+|:(?:before|after|first-line|first-letter)\b/g;
 
 /**
+ * Counts the three specificity columns of a selector holding no functional
+ * pseudo-class — `scoreOf` strips those out before calling this.
+ *
+ * A pseudo-element is counted where the spec puts it, the element column,
+ * rather than as a class. The class column is floored at zero because the two
+ * counts are independent regexes over the same string: `[title="::a ::b"]` is
+ * one class and two apparent pseudo-elements, and a negative score never
+ * cleared `specificityOf`'s sentinel, so the one selector that actually
+ * matched was discarded in favour of one that did not.
+ */
+const columnsOf = (selector: string): number => {
+	const ids = (selector.match(/#[\w-]+/g) ?? []).length;
+	const pseudoElements = (selector.match(PSEUDO_ELEMENT) ?? []).length;
+	const named = (selector.match(/\.[\w-]+|\[[^\]]+\]|:[\w-]+/g) ?? []).length;
+	const elements = (selector.match(/(?:^|[ >+~])([a-zA-Z][\w-]*)/g) ?? []).length + pseudoElements;
+	return ids * 10000 + Math.max(0, named - pseudoElements) * 100 + elements;
+};
+
+/** The pseudo-classes whose specificity is their arguments', not their own. */
+const FUNCTIONAL = /:(is|where|not|has)\(/;
+
+/**
+ * Index of the `)` closing the `(` at `open`, or the end of the string when
+ * there is none — a fragment cut out of a longer selector still has to score
+ * something rather than throw.
+ */
+const closeOf = (selector: string, open: number): number => {
+	let depth = 0;
+	let quote = '';
+	for (let index = open; index < selector.length; index += 1) {
+		const character = selector[index];
+		if (quote) {
+			if (character === quote) quote = '';
+		} else if (character === '"' || character === "'") quote = character;
+		else if (character === '(') depth += 1;
+		else if (character === ')') {
+			depth -= 1;
+			if (depth === 0) return index;
+		}
+	}
+	return selector.length;
+};
+
+/**
  * Approximates one complex selector's specificity.
  *
  * Deliberately rough: it decides which of two rules named the token, and a
  * correct implementation would need a selector parser, which is a dependency
- * this file does not justify. What an approximation may not do is invert the
- * cascade on a framework's preflight, so a pseudo-element is counted where the
- * spec puts it — the element column — rather than as a class.
+ * this file does not justify. What it may not do is invert the cascade on the
+ * selectors mainstream frameworks actually ship, which is why the two shapes
+ * that were doing so are handled exactly rather than approximately: a
+ * pseudo-element counts in the element column, and a functional pseudo-class
+ * takes its specificity from its arguments — `:where()` nothing at all, `:is()`,
+ * `:not()` and `:has()` their most specific argument, recursively, since
+ * `@tailwindcss/typography` nests one inside another. Counted as a class plus
+ * the sum of its arguments, `.prose :where(p):not(:where([class~="not-prose"],
+ * [class~="not-prose"] *))` scored 600 against a `.text-sm`'s 100 and won.
+ *
+ * What stays approximate is everything a parser would be needed for: an escaped
+ * identifier, `:nth-child(2 of .a)`, and any `::name` or `,` inside a quoted
+ * attribute value.
  */
 const scoreOf = (selector: string): number => {
-	const ids = (selector.match(/#[\w-]+/g) ?? []).length;
-	const pseudoElements = (selector.match(PSEUDO_ELEMENT) ?? []).length;
-	const classes = (selector.match(/\.[\w-]+|\[[^\]]+\]|:[\w-]+/g) ?? []).length - pseudoElements;
-	const elements = (selector.match(/(?:^|[ >+~])([a-zA-Z][\w-]*)/g) ?? []).length + pseudoElements;
-	return ids * 10000 + classes * 100 + elements;
+	const functional = FUNCTIONAL.exec(selector);
+	if (!functional) return columnsOf(selector);
+	const open = functional.index + functional[0].length - 1;
+	const close = closeOf(selector, open);
+	const argument =
+		functional[1] === 'where'
+			? 0
+			: selectorList(selector.slice(open + 1, close)).reduce(
+					(highest, one) => Math.max(highest, scoreOf(one)),
+					0,
+				);
+	// The rest of the selector recursively, which is what picks up a second
+	// functional pseudo-class in the same compound.
+	return argument + scoreOf(selector.slice(0, functional.index) + selector.slice(close + 1));
 };
 
 /**

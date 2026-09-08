@@ -189,6 +189,26 @@ describe('readTypography', () => {
 		expect(size.matches).toBeNull();
 	});
 
+	it('lets the class the developer wrote win over a plugin rule wrapped in :where()', () => {
+		// `@tailwindcss/typography` writes `.prose :where(p)`, and scored as a
+		// class plus its argument that rule beat the `.text-sm` sitting on the same
+		// paragraph: `via` resolved to null and the audit offered a token for a
+		// value that already comes through one. Per the spec `:where()` adds
+		// nothing, so the two rules tie on `.prose`/`.text-sm` and the later one —
+		// the utility, which any framework emits last — wins.
+		styleSheet(':root { --text-sm: 0.875rem; }');
+		styleSheet('.prose :where(p) { font-size: 16px; }');
+		styleSheet('.text-sm { font-size: var(--text-sm); }');
+		const article = document.createElement('div');
+		article.className = 'prose';
+		const element = document.createElement('p');
+		element.className = 'text-sm';
+		article.append(element);
+		document.body.append(article);
+
+		expect(readTypography(element, readTokens()).fontSize.via).toBe('--text-sm');
+	});
+
 	it('captures the own text of the element as a sample', () => {
 		const element = document.createElement('p');
 		element.textContent = 'Sobre mí';
@@ -240,8 +260,53 @@ describe('specificityOf', () => {
 		span.title = 'a,b';
 		document.body.append(span);
 
-		expect(specificityOf(':is(.a, .b), .other', span)).toBe(300);
+		// One class, per the spec: `:is()` is worth its most specific argument and
+		// nothing of its own, so both arguments being classes makes the whole
+		// selector one class.
+		expect(specificityOf(':is(.a, .b), .other', span)).toBe(100);
 		expect(specificityOf('[title="a,b"], .other', span)).toBe(100);
+	});
+
+	const span = (): Element => {
+		const element = document.createElement('span');
+		element.className = 'a';
+		document.body.append(element);
+		return element;
+	};
+
+	it('scores @tailwindcss/typography by the spec instead of summing the arguments', () => {
+		// Verbatim from the plugin. Summed it scored 600 — six things counted as
+		// classes — where the spec makes it one class: `:where()` contributes
+		// nothing and `:not()` here holds only a `:where()`. At 600 it beat the
+		// `.text-sm` on the same paragraph and inverted the cascade.
+		expect(
+			specificityOf('.prose :where(p):not(:where([class~="not-prose"],[class~="not-prose"] *))', span()),
+		).toBe(100);
+	});
+
+	it('gives :where() nothing of its own, whatever it holds', () => {
+		expect(specificityOf(':where(.a, #b)', span())).toBe(0);
+	});
+
+	it('takes the most specific argument of :is(), not the sum of them', () => {
+		expect(specificityOf(':is(.a, #b)', span())).toBe(10000);
+	});
+
+	it('recurses, so a :where() nested in a :not() still contributes nothing', () => {
+		expect(specificityOf(':not(:where(.a, .b))', span())).toBe(0);
+	});
+
+	it('keeps a matching selector even when its own count cannot go below zero', () => {
+		// `::a`/`::b` inside a string are counted as pseudo-elements, which used to
+		// take the class column negative — and a negative score never cleared
+		// `specificityOf`'s `-1` sentinel, so the selector that actually matched
+		// was discarded and a `#nope` that matches nothing decided the score. The
+		// string's contents still fool the counter (2, from the element column);
+		// what may not happen is the match being thrown away.
+		const element = span();
+		element.setAttribute('title', '::a ::b');
+
+		expect(specificityOf('[title="::a ::b"], #nope', element)).toBe(2);
 	});
 
 	it('falls back to the highest selector in the list when none of them match', () => {
