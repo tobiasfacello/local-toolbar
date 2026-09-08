@@ -64,6 +64,15 @@ const toPx = (value: string, rootFontSize: number): string | null => {
 const VAR_REFERENCE = /var\(\s*(--[a-zA-Z0-9_-]+)/g;
 
 /**
+ * One declaration of a serialised block, property and value, as written.
+ *
+ * The value runs to the next `;`, which a string could legally contain
+ * (`content: "a;b"`). A split there costs one bogus property name in a set
+ * nothing will ever query, so it is not worth a parser.
+ */
+const DECLARATION = /([-\w]+)\s*:([^;]*)/g;
+
+/**
  * Every custom property the page declares, indexed both ways, plus which
  * ordinary properties actually reached a value through each one.
  *
@@ -101,6 +110,27 @@ export const readTokens = (root: Document = document, view: Window = window): To
 			const value = style.getPropertyValue(property);
 			if (property.startsWith('--')) byName.set(property, normalise(value));
 			else recordUsage(property, value);
+		}
+
+		// The enumerated longhands above cannot see a shorthand's `var()` at all:
+		// Chrome answers `""` for `padding-top` while the sheet says
+		// `padding: var(--space-3)`, because the value is still pending
+		// substitution. `padding: var(--space-3)` is the ordinary way to spend a
+		// spacing token, so without this the index recorded most tokens as used
+		// with nothing — and an unused token answers any property, which is how a
+		// `--radius-md` came to be recommended for a font size. The declaration
+		// text is the only place the pairing survives.
+		//
+		// Still one pass over the sheets per scan, the property the callers
+		// depend on: this reads a string the walk already has in hand, and adds
+		// nothing per element.
+		const block = style.cssText;
+		if (block.includes('var(')) {
+			for (const [, property, value] of block.matchAll(DECLARATION)) {
+				// An assignment *to* a custom property is not usage of the token on
+				// its right — same exclusion the enumerated path makes above.
+				if (!property.startsWith('--')) recordUsage(property, value);
+			}
 		}
 	});
 

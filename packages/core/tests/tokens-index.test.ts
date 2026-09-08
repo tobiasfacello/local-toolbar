@@ -19,6 +19,29 @@ const view = (matches: (query: string) => boolean): Window =>
 		getComputedStyle: () => ({ fontSize: '16px' }),
 	}) as unknown as Window;
 
+/**
+ * Stages Chrome's answer for a shorthand that carries a `var()`: the longhands
+ * are enumerated but every one of them reads back empty — the value is pending
+ * substitution — and only the declaration text still says which property the
+ * author wrote.
+ *
+ * jsdom keeps the shorthand itself readable, so the case cannot be produced by
+ * CSS here. That gap is exactly why 770 passing tests said nothing while a
+ * browser was recording `--radius-md` as used with nothing and then offering it
+ * for a font size.
+ */
+const asPendingSubstitution = (rule: CSSStyleRule, longhands: string[], cssText: string): void => {
+	Object.defineProperty(rule, 'style', {
+		value: {
+			...Object.fromEntries(longhands.map((property, index) => [index, property])),
+			length: longhands.length,
+			getPropertyValue: () => '',
+			cssText,
+		},
+		configurable: true,
+	});
+};
+
 describe('readTokens', () => {
 	beforeEach(() => {
 		document.head.replaceChildren();
@@ -141,6 +164,54 @@ describe('readTokens', () => {
 
 	it('does not credit a custom property with using the token it is defined from', () => {
 		styleSheet(':root { --space-3: 24px; --card-padding: var(--space-3); }');
+
+		expect(readTokens().usedWith.has('--space-3')).toBe(false);
+	});
+
+	it('records a shorthand whose longhands read back empty against the property written', () => {
+		styleSheet(':root { --space-3: 24px; }');
+		styleSheet('.card { padding: var(--space-3); }');
+		asPendingSubstitution(
+			document.styleSheets[1].cssRules[0] as CSSStyleRule,
+			['padding-top', 'padding-right', 'padding-bottom', 'padding-left'],
+			'padding: var(--space-3);',
+		);
+
+		expect(readTokens().usedWith.get('--space-3')).toEqual(new Set(['padding']));
+	});
+
+	it('does not offer a radius token for a font size once the shorthand records its usage', () => {
+		// The live wrong assertion this closes: measured in Chrome on a correct
+		// Tailwind v4 page, `tokenFor('6px', 'font-size')` answered
+		// `--radius-md`, because `border-radius: var(--radius-md)` recorded no
+		// usage at all and an unconstrained token answers anything.
+		styleSheet(':root { --radius-md: 6px; }');
+		styleSheet('.card { border-radius: var(--radius-md); }');
+		asPendingSubstitution(
+			document.styleSheets[1].cssRules[0] as CSSStyleRule,
+			[
+				'border-top-left-radius',
+				'border-top-right-radius',
+				'border-bottom-right-radius',
+				'border-bottom-left-radius',
+			],
+			'border-radius: var(--radius-md);',
+		);
+
+		expect(tokenFor(readTokens(), '6px', 'font-size')).toBeNull();
+	});
+
+	it('does not credit a custom property from the declaration text either', () => {
+		// The same exclusion the enumerated path makes: an assignment names no
+		// real CSS property, and crediting it would let one token's purpose leak
+		// into another's.
+		styleSheet(':root { --space-3: 24px; }');
+		styleSheet('.card { --card-padding: var(--space-3); }');
+		asPendingSubstitution(
+			document.styleSheets[1].cssRules[0] as CSSStyleRule,
+			[],
+			'--card-padding: var(--space-3);',
+		);
 
 		expect(readTokens().usedWith.has('--space-3')).toBe(false);
 	});
