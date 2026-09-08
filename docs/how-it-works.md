@@ -411,17 +411,32 @@ que espere y vuelva a preguntar. Confundir esas dos cosas fue un bug real
 "no hay pestaña", que un agente lee y actúa mal — abriendo una página que ya
 estaba abierta.
 
-**El matiz que no es obvio.** "La pestaña está abierta" no alcanza por sí
-solo. El browser sólo empieza a hacer poll por un origin una vez que
-sincronizó al menos un comentario *abierto* desde ahí — es la misma condición
-(`held` en `comments/transport.ts`) que ya existía para no preguntarle al
-daemon por resoluciones de páginas que no tienen nada para preguntar, y la
-cola de requests quedó montada sobre esa misma ronda. La consecuencia es
-literal: en una pestaña sin ningún comentario, con el daemon escuchando y una
-solicitud encolada esperando, el poll no pregunta nunca — no hay timeout más
-corto ni más largo, simplemente no hay pregunta. Dejar un comentario en esa
-página (aunque se resuelva enseguida) es lo que prende el canal; resolver el
-último comentario abierto lo vuelve a apagar hasta que aparezca otro.
+**Qué prende el canal.** La pestaña abierta alcanza, pero no de arranque: el
+browser no pregunta nada hasta saber que hay un daemon del otro lado. Cuando
+tiene comentarios para empujar, el push que aterriza es esa prueba. Cuando no
+tiene ninguno — la mayoría de las páginas —, un push vacío no prueba nada, así
+que la ronda lo averigua sola con un `GET /health`, espaciado con el mismo
+backoff que un push fallido (2s, 4s, 8s… hasta 30s) para no golpear un puerto
+vacío por el resto de la vida de la pestaña. En cuanto contesta, la ronda
+empieza a reclamar. No hay que dejar un comentario primero: eso fue una
+limitación real de `held` en `comments/transport.ts`, no lo es más.
+
+**Por qué el origin del request no es el del comentario.** El storage de la
+extensión no está scopeado por origin, así que una sola pestaña puede estar
+sosteniendo comentarios de `:3000`, `:5173` y `:8000` a la vez. Los acks se
+piden por cada uno de esos origins, y está bien: un ack contesta por un
+comentario que alguien empujó, sin importar desde qué puerto. Los requests no
+se pueden tratar igual — `run_audit` corre contra *este* DOM y ningún otro —,
+así que se reclaman sólo para `location.origin`, siempre. Reclamarlos por
+origin sostenido fue un bug real: una pestaña en `:3000` podía agarrar un audit
+encolado para `:5173`, correrlo sobre su propia página y devolverlo como
+respuesta — `file:line` con toda confianza, calculado sobre la aplicación
+equivocada, para un agente que después edita código con eso.
+
+**Y si el daemon se va.** La primera ronda que no lo alcanza apaga el flag y
+vuelve a entrar al mismo backoff, en lugar de seguir preguntando cada dos
+segundos hasta que alguien cierre la pestaña. Si el daemon vuelve, la siguiente
+sonda lo encuentra y el canal se reanuda solo.
 
 ---
 

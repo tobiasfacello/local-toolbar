@@ -133,6 +133,13 @@ const XRAY_OFFSET = 0.5;
  * closed shadow root exists to rule out, so this strokes the same rects on
  * our own canvas instead.
  *
+ * The one thing that costs: a canvas stroke does not respect the page's
+ * clipping, so an element inside `overflow: hidden` is outlined in full where
+ * mesurer's `outline` would have been clipped to what is visible. Accepted
+ * knowingly, and documented in the README — an `outline !important` on every
+ * element changes the layout the user is trying to look at, which is a worse
+ * lie than an overdrawn edge.
+ *
  * Each rect gets the halo pair from draw.ts, not a single stroke: a flat
  * colour has no guaranteed contrast against a background we do not control,
  * and x-ray can be putting thousands of these on screen at once rather than

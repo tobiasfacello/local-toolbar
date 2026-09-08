@@ -84,13 +84,21 @@ motor (`packages/core/src/measure/`), pero cada uno mira algo distinto:
 | `M` | Medir | Box model del hover, y el gap hasta la selección con `Alt` sostenido |
 | `G` | Guías | Líneas que se arrastran y snappean a los bordes de otros elementos a 10px. "Copiar la guía" arma un reporte de qué elementos alinean y cuánto se pasan los que no |
 | `R` | Reglas | Bandas de píxeles en los bordes del viewport: marca cada 10px, número cada 100 |
-| `X` | X-ray | Contorno de la estructura del DOM, dibujado en canvas |
+| `X` | X-ray | Contorno de la estructura del DOM, dibujado en canvas — ver el detalle abajo |
 | `T` | Panel de inspección | Box model, tipografía y color del elemento en hover, con su contraste WCAG (4.5:1 AA, 7:1 AAA) contra el fondo |
 | `P` | Selector de color | Muestrea un píxel de pantalla con el `EyeDropper` nativo — sin polyfill, porque nada fuera del navegador ve lo que compone. Firefox y Safari se quedan sin él |
 | `S` | Captura de región | Recorta una zona arbitraria con `captureVisibleTab`, igual que el screenshot de un comentario — sólo la extensión puede |
 
 Todos menos `P` necesitan el inspector encendido (`Alt+A`): sin hover no hay
 nada que medir.
+
+El x-ray tiene una consecuencia que conviene saber de antemano: dibuja sobre su
+propio canvas, no inyecta un `<style>` en la página, así que sus contornos no
+respetan el clipping del layout. Un elemento que está dentro de un
+`overflow: hidden` aparece contorneado completo, incluso la parte que la página
+no muestra. Es el precio de no tocar el documento del host, y es el precio
+correcto: un `outline !important` sobre cada elemento cambia el layout que
+estás tratando de mirar.
 
 ## Audit
 

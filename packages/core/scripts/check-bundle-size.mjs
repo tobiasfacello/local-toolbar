@@ -21,6 +21,12 @@ import { build } from 'esbuild';
  * The number moves because Phase 4 still has five instruments to land, not
  * because anything breached it: raise this, don't remove it — a budget that
  * cannot fail the build is not a budget.
+ *
+ * Those five instruments have landed, so that reason is spent. Whoever reaches
+ * this ceiling next should not raise it again: the next increase is the
+ * on-demand loading subproject described in the paragraph above, not another
+ * number. The 40 → 48 KB raise bought the instruments, and there is roughly
+ * 1.5 KB left in it — enough for a fix, not for a feature.
  */
 const LIMIT_BYTES = 48 * 1024;
 const OUT = 'dist/size-check.js';
