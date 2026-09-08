@@ -4,8 +4,9 @@ Known limitations and debt, each with the evidence that established it. Written
 down so the next person does not have to re-derive it — several of these were
 found the expensive way.
 
-Ordered by consequence, not by area. The first four change what the tool
-asserts; the rest are wear.
+Ordered by area, with consequence noted inside each item rather than implied by
+position. If you are picking one thing up, pick up CSS nesting: it is the item
+that silently limits how much of the rest is actually reaching real pages.
 
 ---
 
@@ -31,17 +32,37 @@ fractional edge a browser produces on its own — a `21.44px` `<h1>` margin — 
 then fail it, which is the same class of false positive in a smaller costume.
 Anyone reopening this should start from that measurement.
 
-### Spacing-scale detection fires on a single declaration
+### What the suppression rests on, and what it costs on Bootstrap
 
-One `margin: calc(var(--x) * -1)` anywhere suppresses the space group for the
-whole page. Bootstrap 5 does exactly that on `.row`.
+Suppression fires only when the multiplied base is the page's *only* token
+reaching a space-group property with a nonzero length. Both halves of that were
+established by measurement, against two wrong guesses:
 
-Judged acceptable for now on two grounds: Bootstrap's spacing utilities compile
-to literal `rem` rather than tokens, so the auditor was producing false
-positives on those pages anyway, and the surfaced note claims only what was
-observed — that this page multiplies this token — rather than anything about the
-design system. Requiring two distinct factors does not separate the cases:
-Bootstrap uses `.5` and `-.5`.
+- Firing on a single multiplied declaration was wrong. A page that enumerates a
+  scale *and* separately multiplies one unrelated token — Bootstrap's
+  `.row { margin-top: calc(var(--bs-gutter-y) * -1) }` alongside a `--space-*`
+  scale — had its space group silenced under a note asserting the page's scale
+  was generated. False statement, real findings hidden.
+- Requiring merely "no other space-group token" was also wrong, and worse.
+  Tailwind's `space-y-4` compiles to `--tw-space-y-reverse: 0` consumed by
+  `margin-block-start`, so that rule counts as another space-group token and
+  suppression switched off: **76 findings, 73 of them off-scale, on an entirely
+  on-scale page.** Hence the nonzero-length clause.
+
+The cost is on Bootstrap 5.3.3, and it is accepted rather than solved. About
+seventy `--bs-*` tokens reach space-group properties, so suppression correctly
+does not fire — that scale *is* enumerated — and the page reports **nine**
+off-scale findings, all false. They rest on two pre-existing weaknesses the old
+over-eager suppression happened to hide:
+
+- `offScaleValues` cannot see through `calc(var(--x) * -1)`, so a negative
+  gutter margin reads as an arbitrary value (three of the nine).
+- `byName` holds one value per token name, so a token redefined in a narrower
+  scope loses the other value; six `.btn` 6px paddings are flagged because the
+  value they match was overwritten (six of the nine).
+
+Fix those two and Bootstrap goes quiet on its own, without touching the
+suppression rule. That is the order to do it in.
 
 ### `offScaleValues` still counts user-agent defaults as authored
 
@@ -64,6 +85,15 @@ Verified in Chromium: a nested selector serialises as `& .title` and
 `matches()` returns false against it, so this is not a one-line change. The
 walker's own doc comment now names this gap instead of claiming it descends
 anything with `cssRules`.
+
+**This is the highest-value item on the list, and it earned that late.**
+`@tailwindcss/typography` emits nested CSS, so the `:where()` cascade inversion
+fixed in this branch could only be *demonstrated* on a hand-flattened copy of
+the plugin's output — on the real nested version, the walker never sees the rule
+at all. Every cascade fix is therefore inert on that plugin until nesting is
+descended, and the same will be true of any modern framework that ships nested
+CSS. What looks like a resolved false positive is resolved only on flattened
+input.
 
 ### Smaller gaps in the cascade simulation
 
@@ -137,6 +167,13 @@ gaps remain, both denial-of-service rather than disclosure:
 - `byValue.size` now holds up to two entries per token, since values are indexed
   both as authored and as computed px. Nothing reads it as a token count today;
   nothing should start.
+- A shorthand that spans properties (`font`, `inset`, `inset-block`,
+  `inset-inline`) records no usage at all, which is deliberate: recording the
+  shorthand's own name silenced a correct lookup, and folding `font` into a group
+  would reopen the `font-size`/`line-height` confusion. The residual is that a
+  token used *only* inside such a shorthand falls back to the unused-token
+  policy and is therefore unconstrained — it can be offered as the answer to a
+  `padding` question.
 - The extension has been exercised in the Chromium that `agent-browser` drives,
   **not in Arc**, where it is actually loaded. Arc runs without a remote
   debugging port and enabling one means quitting the user's browser, so this gap
