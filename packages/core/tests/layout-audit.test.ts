@@ -329,6 +329,57 @@ describe('createLayoutTool', () => {
 		expect(scales[0].id).not.toBe(scales[1].id);
 	});
 
+	/** Two 13px paddings on a page whose CSS is `css`, audited end to end. */
+	const auditThirteen = async (
+		css: string[],
+	): Promise<{ scale: Finding[]; skipped: string[] }> => {
+		for (const sheet of css) styleSheet(sheet);
+
+		const container = document.createElement('div');
+		const cards = [0, 200].map((left) => {
+			const card = document.createElement('div');
+			card.className = 'card';
+			card.style.paddingTop = '13px';
+			stubRect(card, { left, top: 0, width: 50, height: 20 });
+			return card;
+		});
+		container.append(...cards);
+		document.body.append(container);
+
+		const excludeHost = document.createElement('div');
+		const emitted: Finding[] = [];
+		const skipped: string[] = [];
+		await createLayoutTool({ excludeHost, onSuppressed: (reason) => skipped.push(reason) }).start(
+			(batch) => emitted.push(...batch),
+		);
+
+		return { scale: emitted.filter((finding) => finding.id.startsWith('layout:scale:')), skipped };
+	};
+
+	it('reports the scale on a page that enumerates one and multiplies something else', async () => {
+		// Bootstrap 5's `.row` on a page with a scale of its own. Suppressing here
+		// hid two true findings *and* told the user the page's scale is generated,
+		// which on this page is false — the blocker this round exists for.
+		const { scale, skipped } = await auditThirteen([
+			':root { --space-4: 16px; --space-6: 24px; }',
+			'.row { --bs-gutter-y: 8px; margin-top: calc(var(--bs-gutter-y) * -1); }',
+			'.card { padding: var(--space-4); }',
+		]);
+
+		expect(scale).toHaveLength(2);
+		expect(skipped).toEqual([]);
+	});
+
+	it('reports the scale on a page that enumerates one and multiplies nothing', async () => {
+		const { scale, skipped } = await auditThirteen([
+			':root { --space-4: 16px; }',
+			'.card { padding: var(--space-4); }',
+		]);
+
+		expect(scale).toHaveLength(2);
+		expect(skipped).toEqual([]);
+	});
+
 	it('says why it left the spacing scale alone instead of just going quiet', async () => {
 		// A zero nobody can explain is indistinguishable from a dead auditor, and
 		// this page is exactly the one that produces it: every padding is correct

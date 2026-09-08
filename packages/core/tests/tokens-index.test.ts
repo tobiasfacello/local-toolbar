@@ -226,6 +226,72 @@ describe('readTokens', () => {
 		expect(readTokens().spaceBase).toBe('--spacing');
 	});
 
+	it('names no base when another token carries the page spacing as well', () => {
+		// Bootstrap 5's `.row` shape on a page that also enumerates a scale: one
+		// gutter token multiplied for a negative margin is not a generated scale,
+		// and treating it as one silences every space finding on the page under a
+		// note that says something false about it.
+		styleSheet(':root { --space-4: 16px; --space-6: 24px; }');
+		styleSheet('.row { --bs-gutter-y: 8px; margin-top: calc(var(--bs-gutter-y) * -1); }');
+		styleSheet('.card { padding: var(--space-4); }');
+
+		expect(readTokens().spaceBase).toBeNull();
+	});
+
+	it('keeps naming the base when the page spends its other tokens elsewhere', () => {
+		// A guard: Tailwind v4's shape, where `--spacing` is the only token any
+		// spacing property reaches for, must stay suppressed.
+		styleSheet(':root { --spacing: 0.25rem; --radius-lg: 0.5rem; }');
+		styleSheet('.p-4 { padding: calc(var(--spacing) * 4); }');
+		styleSheet('.rounded-lg { border-radius: var(--radius-lg); }');
+
+		expect(readTokens().spaceBase).toBe('--spacing');
+	});
+
+	it('keeps naming the base when another space token is a flag rather than a step', () => {
+		// Tailwind v4's own `space-y-4`, verbatim in shape: it writes a
+		// `--tw-space-y-reverse: 0` and uses it in a `margin-block-start`. A token
+		// holding no length is not a spacing scale, and reading it as one would
+		// switch suppression off on any v4 page using a mainstream utility.
+		styleSheet(':root { --spacing: 0.25rem; }');
+		styleSheet(
+			'.space-y-4 > :not(:last-child) { --tw-space-y-reverse: 0; ' +
+				'margin-block-start: calc(calc(var(--spacing) * 4) * var(--tw-space-y-reverse)); }',
+		);
+
+		expect(readTokens().spaceBase).toBe('--spacing');
+	});
+
+	it('detects the multiplied base through a var() fallback', () => {
+		styleSheet(':root { --spacing: 0.25rem; }');
+		styleSheet('.p-4 { padding: calc(var(--spacing, 0.25rem) * 4); }');
+
+		expect(readTokens().spaceBase).toBe('--spacing');
+	});
+
+	it('reads a multiplication and nothing that merely looks like one', () => {
+		// A guard on the pattern the fallback above widened: a looser one starts
+		// reading a division, a non-spacing property or a nested function as the
+		// page generating its spacing scale, and goes quiet on a page it can read.
+		styleSheet(':root { --spacing: 0.25rem; --x: 4px; }');
+		styleSheet('.a { padding: calc(var(--spacing) / 2); }');
+		styleSheet('.b { height: calc(var(--x) * 4); }');
+		styleSheet('.c { line-height: calc(var(--x) * 2); }');
+		styleSheet('.d { transform: scale(calc(var(--x) * 2)); }');
+		styleSheet('.e { scroll-margin-top: calc(var(--x) * 2); }');
+
+		expect(readTokens().spaceBase).toBeNull();
+	});
+
+	it('still records the usage of a longhand that contradicts a query', () => {
+		// A guard on the exclusion above: only a shorthand is evidence-free. A
+		// `--radius-md` spent on `border-radius` must keep refusing a font size.
+		styleSheet(':root { --radius-md: 18px; }');
+		styleSheet('.card { border-radius: var(--radius-md); }');
+
+		expect(tokenFor(readTokens(), '18px', 'font-size')).toBeNull();
+	});
+
 	it('names no base when the page multiplies a token outside the space group', () => {
 		styleSheet(':root { --ratio: 4px; }');
 		styleSheet('.tall { height: calc(var(--ratio) * 12); }');

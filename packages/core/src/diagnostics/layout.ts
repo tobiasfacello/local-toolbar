@@ -222,9 +222,9 @@ export const createLayoutTool = ({
 	async start(emit) {
 		const scan = (): void => {
 			const index = readTokens(view.document, view);
-			// Says what was measured — this page multiplies this token — rather than
-			// what it implies about the whole design system, which one declaration
-			// is not enough to know.
+			// Says what was measured — this page multiplies this token, and no other
+			// token carries a step of its spacing — rather than what that implies
+			// about the design system, which the stylesheet cannot settle.
 			if (index.spaceBase !== null) {
 				onSuppressed?.(
 					`no revisó la escala de espaciado: la página la calcula multiplicando ` +
