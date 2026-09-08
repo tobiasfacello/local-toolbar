@@ -72,6 +72,20 @@ describe('readTypography', () => {
 		expect(size.matches).toBe('--text-lg');
 	});
 
+	it('names a rem-declared token that matches a hardcoded px value', () => {
+		// The shape Tailwind v4 puts on every page: the scale is authored in rem
+		// and `getComputedStyle` answers px, so an index that keeps the authored
+		// unit makes this — the auditor's headline finding — unreachable.
+		styleSheet(':root { --text-base: 1rem; } .title { font-size: 16px; }');
+		const element = document.createElement('p');
+		element.className = 'title';
+		document.body.append(element);
+
+		const size = readTypography(element, readTokens()).fontSize;
+		expect(size.via).toBeNull();
+		expect(size.matches).toBe('--text-base');
+	});
+
 	it('leaves matches null when the value is genuinely off-scale', () => {
 		styleSheet(':root { --text-lg: 18px; } .title { font-size: 19px; }');
 		const element = document.createElement('p');

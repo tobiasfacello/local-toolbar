@@ -1,9 +1,12 @@
 import { eachStyleRule } from './style-rules.js';
 
 export interface TokenIndex {
-	/** `--space-3` → `24px` */
+	/** `--space-3` → `24px`, exactly as the stylesheet wrote it. */
 	byName: Map<string, string>;
-	/** `24px` → [`--space-3`, `--gap-md`] */
+	/**
+	 * `24px` → [`--space-3`, `--gap-md`], keyed on the computed px a caller
+	 * queries with *and* on the authored string — see `toPx`.
+	 */
 	byValue: Map<string, string[]>;
 	/**
 	 * `--space-3` → the raw CSS properties the page actually referenced it
@@ -14,6 +17,48 @@ export interface TokenIndex {
 }
 
 const normalise = (value: string): string => value.trim();
+
+/** 1pt is 1/72in and CSS resolves an inch to 96px, so a point is 4/3 of one. */
+const PT_TO_PX = 4 / 3;
+
+/** The `rem` basis when there is no root element to ask. Every browser's default. */
+const ROOT_FONT_SIZE = 16;
+
+/** Enough decimals to keep `0.0625rem` exact, few enough to shed binary noise. */
+const PRECISION = 10000;
+
+/** One length, which is what a spacing or type token holds. */
+const LENGTH = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|pt)?$/;
+
+/**
+ * The same value in the unit every caller reads the index with, or null when
+ * it is not a length this can resolve.
+ *
+ * Callers query what `getComputedStyle` returned, which is always px, so a
+ * token indexed only under its authored `1rem` matches nothing at all — that
+ * is every padding edge of every element on a Tailwind v4 or Bootstrap 5 page
+ * reported as off-scale, and `readTypography`'s token match never firing once.
+ *
+ * `em` is deliberately absent. It resolves against the element's own font
+ * size, and this index is one map for the whole document, with no element to
+ * ask. Resolving it against the root instead would make the index *assert*
+ * matches that are wrong for every element whose font size is not the root's,
+ * and a wrong assertion is the failure this auditor exists to avoid — a
+ * missed match is merely a miss. Percentages, `calc()`, colours and keywords
+ * are absent for the same reason from the other direction: for those the
+ * authored string is already what a caller will match against.
+ */
+const toPx = (value: string, rootFontSize: number): string | null => {
+	const length = LENGTH.exec(value);
+	if (!length) return null;
+	const amount = Number.parseFloat(length[1]);
+	const unit = length[2];
+	// Unitless is a length at zero and a ratio everywhere else (`line-height:
+	// 1.5`), and `1.5px` is a value nobody declared.
+	if (!unit) return amount === 0 ? '0px' : null;
+	const px = unit === 'rem' ? amount * rootFontSize : unit === 'pt' ? amount * PT_TO_PX : amount;
+	return `${Math.round(px * PRECISION) / PRECISION}px`;
+};
 
 /** Every `var(--name)` reference in a declaration's value, not just the first. */
 const VAR_REFERENCE = /var\(\s*(--[a-zA-Z0-9_-]+)/g;
@@ -60,10 +105,21 @@ export const readTokens = (root: Document = document, view: Window = window): To
 	});
 
 	const byValue = new Map<string, string[]>();
-	for (const [name, value] of byName) {
+	const record = (value: string, name: string): void => {
 		const existing = byValue.get(value);
 		if (existing) existing.push(name);
 		else byValue.set(value, [name]);
+	};
+
+	const size = Number.parseFloat(view.getComputedStyle(root.documentElement).fontSize);
+	const rootFontSize = Number.isFinite(size) ? size : ROOT_FONT_SIZE;
+	for (const [name, value] of byName) {
+		record(value, name);
+		// Both forms, because the two directions of this index are read by
+		// different callers: the auditors query computed px, while `byName` and
+		// the inspect panel hand the author back what they wrote.
+		const px = toPx(value, rootFontSize);
+		if (px !== null && px !== value) record(px, name);
 	}
 
 	return { byName, byValue, usedWith };

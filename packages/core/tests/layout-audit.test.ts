@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createLayoutTool, inconsistentGaps, nearMissAlignments, offScaleValues } from '../src/diagnostics/layout.js';
 import type { Finding } from '../src/diagnostics/types.js';
+import { readTokens } from '../src/measure/tokens.js';
 import type { Rect } from '../src/measure/types.js';
 
 const rect = (left: number, top: number, width = 100, height = 40): Rect => ({
@@ -158,6 +159,20 @@ describe('offScaleValues', () => {
 		const empty = { byName: new Map(), byValue: new Map(), usedWith: new Map() };
 
 		expect(offScaleValues({ top: 22, right: 0, bottom: 0, left: 0 }, 'padding', empty)).toEqual([]);
+	});
+
+	it('says nothing about a rem-declared scale used correctly', () => {
+		// A correct `p-4` on Tailwind v4: the scale is authored in rem, the edges
+		// arrive from `readBoxModel` as computed px. While the index kept the
+		// authored unit this was four findings on a perfectly correct element,
+		// and so was every other padded element on the page.
+		document.head.replaceChildren();
+		styleSheet(':root { --space-4: 1rem; --space-6: 1.5rem; }');
+
+		const rem = readTokens();
+
+		expect(offScaleValues({ top: 16, right: 16, bottom: 16, left: 16 }, 'padding', rem)).toEqual([]);
+		expect(offScaleValues({ top: 24, right: 0, bottom: 24, left: 0 }, 'margin', rem)).toEqual([]);
 	});
 
 	it('reports a margin whose matching value is a token used only for a different kind of property', () => {

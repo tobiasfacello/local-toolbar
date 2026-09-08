@@ -10,10 +10,14 @@ const styleSheet = (css: string): void => {
 /**
  * A window that answers media conditions, which jsdom's does not have at all:
  * `window.matchMedia` is undefined there, so a walk that gates on it needs one
- * supplied to have anything to ask.
+ * supplied to have anything to ask. It answers the root font size too, because
+ * that is the other thing the walk asks its window for.
  */
 const view = (matches: (query: string) => boolean): Window =>
-	({ matchMedia: (query: string) => ({ matches: matches(query) }) }) as unknown as Window;
+	({
+		matchMedia: (query: string) => ({ matches: matches(query) }),
+		getComputedStyle: () => ({ fontSize: '16px' }),
+	}) as unknown as Window;
 
 describe('readTokens', () => {
 	beforeEach(() => {
@@ -27,6 +31,70 @@ describe('readTokens', () => {
 
 		expect(index.byName.get('--space-3')).toBe('24px');
 		expect(index.byValue.get('24px')).toEqual(['--space-3']);
+	});
+
+	it('indexes a rem token under the computed px its callers query with', () => {
+		// The unit the author wrote and the unit every caller reads are not the
+		// same one: `getComputedStyle` answers `16px`, so an index that keys on
+		// `1rem` matches nothing on the two ecosystems that declare their scale
+		// in rem — Tailwind v4 and Bootstrap 5.
+		styleSheet(':root { --space-4: 1rem; }');
+
+		const index = readTokens();
+
+		expect(tokenFor(index, '16px', 'padding')).toBe('--space-4');
+	});
+
+	it('keeps the authored form reachable alongside the computed one', () => {
+		// `byName` and the inspect panel show the author what they wrote, so the
+		// authored string has to keep resolving as well.
+		styleSheet(':root { --space-4: 1rem; }');
+
+		const index = readTokens();
+
+		expect(index.byName.get('--space-4')).toBe('1rem');
+		expect(tokenFor(index, '1rem', 'padding')).toBe('--space-4');
+	});
+
+	it('converts pt, and unitless zero, the same way', () => {
+		styleSheet(':root { --gutter: 12pt; --none: 0; }');
+
+		const index = readTokens();
+
+		expect(tokenFor(index, '16px', 'padding')).toBe('--gutter');
+		expect(tokenFor(index, '0px', 'padding')).toBe('--none');
+	});
+
+	it('leaves a unitless ratio alone instead of reading it as pixels', () => {
+		// `line-height: 1.5` is a multiplier. Indexing it as `1.5px` would invent
+		// a length nobody declared, and hand it to whichever element computes to
+		// 1.5px.
+		styleSheet(':root { --leading-normal: 1.5; }');
+
+		expect(readTokens().byValue.has('1.5px')).toBe(false);
+	});
+
+	it('leaves an em token authored, because the index cannot know the element', () => {
+		// em resolves against the element's own font size; one map for the whole
+		// document has no element to ask. Resolving it against the root would let
+		// the index *assert* a match that is wrong for every element whose font
+		// size is not the root's, and a wrong assertion is the failure mode this
+		// whole auditor is built to avoid — a missed match is not.
+		styleSheet(':root { --gap-em: 1em; }');
+
+		const index = readTokens();
+
+		expect(tokenFor(index, '16px', 'padding')).toBeNull();
+		expect(tokenFor(index, '1em', 'padding')).toBe('--gap-em');
+	});
+
+	it('leaves a value it cannot convert indexed as authored', () => {
+		styleSheet(':root { --half: 50%; --shadow: 0 1px 2px rgb(0 0 0 / 0.1); }');
+
+		const index = readTokens();
+
+		expect(tokenFor(index, '50%', 'width')).toBe('--half');
+		expect(tokenFor(index, '0 1px 2px rgb(0 0 0 / 0.1)', 'box-shadow')).toBe('--shadow');
 	});
 
 	it('keeps every token that shares a value', () => {
