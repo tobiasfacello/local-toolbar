@@ -1,5 +1,5 @@
 import { createSignal } from 'solid-js';
-import type { Finding, FindingKind, Severity } from './types.js';
+import { SEVERITY_ORDER, type Finding, type FindingKind, type Severity } from './types.js';
 
 /**
  * Findings retain a reference to their element, which keeps unmounted nodes
@@ -8,6 +8,12 @@ import type { Finding, FindingKind, Severity } from './types.js';
  * A WeakRef would let the GC reclaim them, but it would push a "may have
  * vanished" check into every read site to solve a problem this cap already
  * bounds — in a tool that only ever runs in development.
+ *
+ * Per kind, not across the whole list: bounding retained elements never needed
+ * one tool to be able to evict another's findings, and across the list it could.
+ * A layout scan returning 250 findings dropped every a11y finding ahead of it,
+ * and with a11y the active kind the panel rendered empty — the tool asserting a
+ * clean page moments after reporting problems on it.
  */
 const MAX_FINDINGS = 200;
 
@@ -32,8 +38,20 @@ export const createFindingsStore = () => {
 			const byId = new Map(current.map((finding) => [finding.id, finding]));
 			for (const finding of incoming) byId.set(finding.id, finding);
 			const merged = [...byId.values()];
-			// Oldest out first: the newest scan is the one that reflects the page.
-			return merged.slice(Math.max(0, merged.length - MAX_FINDINGS));
+
+			// Walked backwards so that "oldest out first" still holds inside each
+			// kind: the newest scan is the one that reflects the page, and insertion
+			// order puts it at the end.
+			const perKind = new Map<FindingKind, number>();
+			const kept: Finding[] = [];
+			for (let index = merged.length - 1; index >= 0; index -= 1) {
+				const finding = merged[index];
+				const count = perKind.get(finding.kind) ?? 0;
+				if (count >= MAX_FINDINGS) continue;
+				perKind.set(finding.kind, count + 1);
+				kept.push(finding);
+			}
+			return kept.reverse();
 		});
 	};
 
@@ -76,11 +94,25 @@ export const createFindingsStore = () => {
 	};
 
 	/**
+	 * How far down the list a finding belongs. A finding with no severity sorts
+	 * after every finding that has one: a magnitude and an impact are different
+	 * scales, and there is no honest way to rank one against the other.
+	 */
+	const rank = (finding: Finding): number =>
+		finding.severity === null ? SEVERITY_ORDER.length : SEVERITY_ORDER.indexOf(finding.severity);
+
+	/**
 	 * What the panel renders: the active tool's findings, filtered by severity.
 	 *
 	 * Findings without a severity — everything from the performance tools — are
 	 * never hidden by a severity filter, because that filter does not describe
-	 * them. They sort by magnitude, largest first.
+	 * them.
+	 *
+	 * Severity decides the order and magnitude only breaks ties inside one.
+	 * Sorting by magnitude alone put a 3.5px near-miss above an axe `critical`,
+	 * and the top of this list is what both the human and the agent reading the
+	 * copied output take to be the most important thing — so it has to be the most
+	 * severe thing, not the most numerous.
 	 */
 	const visible = (): Finding[] => {
 		const kind = activeKind();
@@ -92,7 +124,7 @@ export const createFindingsStore = () => {
 				if (finding.severity === null) return true;
 				return finding.severity === wanted;
 			})
-			.sort((a, b) => (b.magnitude ?? 0) - (a.magnitude ?? 0));
+			.sort((a, b) => rank(a) - rank(b) || (b.magnitude ?? 0) - (a.magnitude ?? 0));
 	};
 
 	const countFor = (kind: FindingKind): number =>

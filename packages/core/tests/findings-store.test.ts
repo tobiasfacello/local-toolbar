@@ -46,6 +46,23 @@ describe('findings store', () => {
 		expect(ids).toContain('id-204');
 	});
 
+	it('caps each tool on its own, so one big scan cannot starve another', () => {
+		// The panel shows one tool at a time. A layout scan returning 250 findings
+		// used to evict every a11y finding on the list, and with a11y active the
+		// panel then rendered empty — the tool asserting there are no accessibility
+		// problems on a page it found some on a moment ago.
+		const store = createFindingsStore();
+		store.merge([finding({ id: 'a11y-1' }), finding({ id: 'a11y-2' })]);
+		store.merge(
+			Array.from({ length: 250 }, (_, index) =>
+				finding({ id: `layout-${index}`, kind: 'layout', severity: 'minor' }),
+			),
+		);
+
+		expect(store.countFor('a11y')).toBe(2);
+		expect(store.countFor('layout')).toBe(200);
+	});
+
 	it('filters by severity', () => {
 		const store = createFindingsStore();
 		store.merge([
@@ -68,6 +85,42 @@ describe('findings store', () => {
 
 		store.setFilter('critical');
 		expect(store.visible().map((item) => item.id)).toEqual(['shift']);
+	});
+
+	it('puts a critical above a minor that happens to carry a bigger number', () => {
+		// Both the human reading the panel and the agent reading the copied output
+		// take the top of the list as the most important thing. Ordering by
+		// magnitude alone made that the most *numerous* thing instead: a 3.5px
+		// near-miss sorted above an axe critical.
+		const store = createFindingsStore();
+		store.merge([
+			finding({ id: 'near-miss', kind: 'layout', severity: 'minor', magnitude: 3.5 }),
+			finding({ id: 'contrast', severity: 'critical', magnitude: null }),
+		]);
+
+		expect(store.visible().map((item) => item.id)).toEqual(['contrast', 'near-miss']);
+	});
+
+	it('breaks a tie inside one severity by magnitude', () => {
+		const store = createFindingsStore();
+		store.merge([
+			finding({ id: 'small', kind: 'layout', severity: 'serious', magnitude: 2 }),
+			finding({ id: 'big', kind: 'layout', severity: 'serious', magnitude: 6 }),
+		]);
+
+		expect(store.visible().map((item) => item.id)).toEqual(['big', 'small']);
+	});
+
+	it('sorts a finding with no severity below one that has any', () => {
+		// A magnitude and a severity are different scales, so the only honest place
+		// for a finding that carries no severity is after the ones that do.
+		const store = createFindingsStore();
+		store.merge([
+			finding({ id: 'shift', kind: 'layout-shift', severity: null, magnitude: 0.4 }),
+			finding({ id: 'label', severity: 'minor', magnitude: null }),
+		]);
+
+		expect(store.visible().map((item) => item.id)).toEqual(['label', 'shift']);
 	});
 
 	it('sorts by magnitude, largest first', () => {
