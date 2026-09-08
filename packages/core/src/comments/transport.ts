@@ -207,8 +207,13 @@ export const createAgentTransport = (
 	 * Same two routes as a push, in the same order and for the same reasons: the
 	 * extension relays when it is there, and the npm path reaches loopback from
 	 * the page directly.
+	 *
+	 * Null rather than an empty list when neither route got an answer: "the agent
+	 * resolved nothing" and "nobody was listening" are the same value to a caller
+	 * that only counts ids, and `pollAcks` has to tell them apart to know whether
+	 * the channel is still alive.
 	 */
-	const askAcks = async (origin: string): Promise<string[]> => {
+	const askAcks = async (origin: string): Promise<string[] | null> => {
 		try {
 			return (await requestViaBridge<AckReply>(ACKS, { origin }))?.ids ?? [];
 		} catch {
@@ -218,10 +223,10 @@ export const createAgentTransport = (
 			const response = await fetch(
 				`${DAEMON_ORIGIN}/acks?origin=${encodeURIComponent(origin)}`,
 			);
-			if (!response.ok) return [];
+			if (!response.ok) return null;
 			return ((await response.json()) as AckReply).ids ?? [];
 		} catch {
-			return [];
+			return null;
 		}
 	};
 
@@ -230,9 +235,9 @@ export const createAgentTransport = (
 	 *
 	 * Same two routes as `askAcks`, in the same order and for the same reasons:
 	 * the extension relays when it is there, the npm path reaches loopback from
-	 * the page directly.
+	 * the page directly. Null means the same thing here as there.
 	 */
-	const claimRequests = async (origin: string): Promise<AgentRequest[]> => {
+	const claimRequests = async (origin: string): Promise<AgentRequest[] | null> => {
 		try {
 			return (await requestViaBridge<RequestsReply>(REQUESTS, { origin }))?.requests ?? [];
 		} catch {
@@ -242,10 +247,10 @@ export const createAgentTransport = (
 			const response = await fetch(
 				`${DAEMON_ORIGIN}/requests?origin=${encodeURIComponent(origin)}`,
 			);
-			if (!response.ok) return [];
+			if (!response.ok) return null;
 			return ((await response.json()) as RequestsReply).requests ?? [];
 		} catch {
-			return [];
+			return null;
 		}
 	};
 
@@ -323,13 +328,22 @@ export const createAgentTransport = (
 	 * a daemon that never answers must not be asked every two seconds for the
 	 * life of the tab. Deliberately not a `setTimeout` chain like the comment
 	 * retry's — see `RETRY_BASE_MS`'s doc comment for why that would leak.
+	 *
+	 * That throttle is symmetric: a round that stops reaching the daemon drops
+	 * `reachable` and re-enters the same ramp. Without it the guard only ratcheted
+	 * one way, and a daemon killed mid-session left the page fetching at the 2s
+	 * cadence for the life of the tab — the very outcome the ramp exists to
+	 * prevent, arrived at from the other side. Reaching the ramp needs no `held`
+	 * clause any more either: an origin only enters `held` from a push that
+	 * landed, so a non-empty `held` already implied `reachable`, and the extra
+	 * clause is exactly what kept a dead daemon from ever being backed off.
 	 */
 	const pollAcks = async (): Promise<void> => {
 		if (polling) return;
 		// A backgrounded tab has no pin anyone is looking at. Chrome throttles the
 		// timer there anyway; skipping makes that explicit rather than incidental.
 		if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-		if (held.size === 0 && !reachable && Date.now() < nextProbeAt) return;
+		if (!reachable && Date.now() < nextProbeAt) return;
 
 		polling = true;
 		// `onAck` and `onRequest` are caller-supplied, and everything below awaits
@@ -338,8 +352,11 @@ export const createAgentTransport = (
 		// logic — but if either ever does, the bare assignments this replaced
 		// would leave `polling` stuck true and silently disable every poll,
 		// comment acks included, for the rest of the tab's life.
+		// Whether any leg of this round failed to reach a daemon at all, which is
+		// the same evidence about the channel that a failed `probeHealth` is.
+		let unreached = false;
 		try {
-			if (held.size === 0 && !reachable) {
+			if (!reachable) {
 				reachable = await probeHealth();
 				if (!reachable) {
 					probeDelay = Math.min(probeDelay * 2, RETRY_MAX_MS);
@@ -349,29 +366,49 @@ export const createAgentTransport = (
 				probeDelay = RETRY_BASE_MS;
 			}
 
-			// `held` already names every origin a comment push actually landed for —
+			// An ack answers "what did the agent resolve for a comment somebody
+			// pushed", so every origin the push landed for is a legitimate question —
 			// including origins that are not this page's own, since one tab's extension
 			// storage can carry comments left on another port (see `originOf` above).
-			// Reachability alone says nothing about which of those the daemon is
-			// holding anything for, but it says one thing for certain: this page's own
-			// origin is worth asking about, since it is the one the user is looking at
-			// and the one a fresh request is most likely queued against. Falling back
-			// to it only when `held` is empty — rather than always adding it — keeps a
-			// page that already has real held origins asking about exactly those.
-			const origins = held.size > 0 ? held : new Set([location.origin]);
-
-			for (const origin of origins) {
+			// With nothing held, this page's own origin is still worth asking about: it
+			// is the one the user is looking at, and reachability says a daemon is there
+			// to answer.
+			const ackOrigins: Iterable<string> = held.size > 0 ? held : [location.origin];
+			for (const origin of ackOrigins) {
 				const ids = await askAcks(origin);
-				if (ids.length > 0) onAck(ids);
+				if (ids === null) unreached = true;
+				else if (ids.length > 0) onAck(ids);
+			}
 
-				// Executed and settled one at a time rather than in parallel: a request
-				// runs real DOM work (`readBoxModel`, an audit) against the same page
-				// this poll itself has to keep sharing the main thread with, and there
-				// is rarely more than one in flight for a single developer's tab anyway.
-				for (const request of await claimRequests(origin)) {
+			// A request asks "what work should *this document* do", which is only ever
+			// `location.origin` — `onRequest` executes against this DOM and nothing
+			// else. Claiming over `held` let a tab holding :8000's comments take a
+			// `run_audit` queued for :8000, run it here, and settle it as the answer:
+			// confident `file:line` computed from the wrong application, handed to a
+			// machine that then edits code on the strength of it. Unconditional, not
+			// gated on `held`, because a request is not a reply to anything the browser
+			// sent and can be queued for a page that never pushed a comment.
+			//
+			// Executed and settled one at a time rather than in parallel: a request
+			// runs real DOM work (`readBoxModel`, an audit) against the same page this
+			// poll itself has to keep sharing the main thread with, and there is rarely
+			// more than one in flight for a single developer's tab anyway.
+			const requests = await claimRequests(location.origin);
+			if (requests === null) unreached = true;
+			else
+				for (const request of requests) {
 					const result = await onRequest(request);
 					await settleRequest(request.id, result);
 				}
+
+			if (unreached) {
+				reachable = false;
+				nextProbeAt = Date.now() + probeDelay;
+			} else {
+				// A round that landed is the same evidence a successful probe is, so the
+				// next failure starts the ramp from the base rather than from wherever a
+				// long-ago outage left it.
+				probeDelay = RETRY_BASE_MS;
 			}
 		} finally {
 			polling = false;

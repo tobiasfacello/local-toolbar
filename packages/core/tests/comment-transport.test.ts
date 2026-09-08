@@ -324,11 +324,13 @@ describe('learning about a resolution without a reload', () => {
 
 		await vi.advanceTimersByTimeAsync(2000);
 
-		// Both GETs carry the same origin: acks and queued requests are two
-		// questions on the same round, not two separate schedules.
+		// Acks and queued requests are two questions on the same round, not two
+		// separate schedules — but they carry different origins on purpose: an ack
+		// answers a comment pushed from any port this tab holds, a request is work
+		// only this document can do.
 		expect(asked).toEqual([
 			'http://127.0.0.1:7331/acks?origin=http%3A%2F%2Flocalhost%3A8000',
-			'http://127.0.0.1:7331/requests?origin=http%3A%2F%2Flocalhost%3A8000',
+			`http://127.0.0.1:7331/requests?origin=${encodeURIComponent(location.origin)}`,
 		]);
 	});
 
@@ -464,6 +466,112 @@ describe('claiming a request for a page that never held a comment', () => {
 
 		expect(onRequest).toHaveBeenCalledWith({ id: 'r1', kind: 'audit', params: {} });
 		expect(settled).toEqual([{ id: 'r1', result: { findings: [] } }]);
+	});
+});
+
+describe('claiming a request for the document that will actually run it', () => {
+	it('never claims work queued for another origin, while still holding its comments', async () => {
+		// The Critical this splits the two origin sets over: `held` is not this
+		// page's origin set — one tab's extension storage carries comments left on
+		// every localhost port. Claiming over `held` let a tab on this origin take
+		// a request the agent queued for :8000, run it against *this* document, and
+		// settle it as the answer: confident `file:line` from the wrong app, into a
+		// machine that then edits code on the strength of it.
+		listening = true;
+		const onRequest = vi.fn().mockResolvedValue({ findings: [] });
+		const transport = createAgentTransport(undefined, onRequest);
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+		asked = [];
+
+		acks = ['a'];
+		claimed = [{ id: 'r1', kind: 'audit', params: {} }];
+		await vi.advanceTimersByTimeAsync(2000);
+
+		const requestsFor = (origin: string) =>
+			`http://127.0.0.1:7331/requests?origin=${encodeURIComponent(origin)}`;
+		expect(asked).toContain(requestsFor(location.origin));
+		expect(asked).not.toContain(requestsFor('http://localhost:8000'));
+		// The ack half is legitimately every held origin, and stays that way.
+		expect(asked).toContain('http://127.0.0.1:7331/acks?origin=http%3A%2F%2Flocalhost%3A8000');
+	});
+});
+
+describe('a daemon that goes away mid-session', () => {
+	/** Counts every attempt, including the ones that never reach a daemon. */
+	const countingFetch = (alive: { now: boolean }, calls: string[]) => {
+		vi.stubGlobal('fetch', (url: string) => {
+			calls.push(new URL(String(url)).pathname);
+			if (!alive.now) return Promise.reject(new TypeError('Failed to fetch'));
+			return Promise.resolve({
+				ok: true,
+				json: async () => ({ ok: true, ids: [], requests: [] }),
+			} as Response);
+		});
+	};
+
+	/** Gets `reachable` established with nothing held, then kills the daemon. */
+	const establishThenKill = async (alive: { now: boolean }, calls: string[]) => {
+		const transport = createAgentTransport();
+		transport.sync([]);
+		await settle();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(transport.reachable()).toBe(true);
+		alive.now = false;
+		calls.length = 0;
+		return transport;
+	};
+
+	it('backs off again instead of asking every two seconds for the life of the tab', async () => {
+		// `reachable` only ever ratcheted one way: once true, nothing set it back,
+		// so a daemon that died mid-session left the page fetching on the 2s
+		// cadence forever — the exact outcome `probeHealth`'s backoff exists to
+		// prevent, reintroduced from the other side.
+		const alive = { now: true };
+		const calls: string[] = [];
+		countingFetch(alive, calls);
+		const transport = await establishThenKill(alive, calls);
+
+		// Seven ticks. The first is the round that discovers the daemon is gone,
+		// which re-arms the probe at the base delay; from there the ramp doubles
+		// (2s, 4s, 8s) and the ticks in between are skipped entirely.
+		await vi.advanceTimersByTimeAsync(14000);
+
+		expect(transport.reachable()).toBe(false);
+		expect(calls).toEqual(['/acks', '/requests', '/health', '/health']);
+	});
+
+	it('leaves nothing armed when the overlay unmounts after a failed round', async () => {
+		// The leak the health probe was deliberately kept off a `setTimeout` chain
+		// to avoid: nothing this backoff arms may outlive the poller interval
+		// `stop()` clears synchronously.
+		const alive = { now: true };
+		const calls: string[] = [];
+		countingFetch(alive, calls);
+		const transport = await establishThenKill(alive, calls);
+
+		await vi.advanceTimersByTimeAsync(2000);
+		const afterFailure = calls.length;
+		transport.stop();
+		alive.now = true;
+		await vi.advanceTimersByTimeAsync(120000);
+
+		expect(calls.length).toBe(afterFailure);
+	});
+
+	it('comes back on its own once the daemon answers again', async () => {
+		const alive = { now: true };
+		const calls: string[] = [];
+		countingFetch(alive, calls);
+		const transport = await establishThenKill(alive, calls);
+
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(transport.reachable()).toBe(false);
+
+		alive.now = true;
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(transport.reachable()).toBe(true);
 	});
 });
 
