@@ -2,12 +2,26 @@ import { describe, expect, it, vi } from 'vitest';
 import { createTypographyTool, familySprawl, nearMissSizes } from '../src/diagnostics/typography-audit.js';
 
 describe('nearMissSizes', () => {
-	it('reports two sizes a pixel or two apart', () => {
+	it('reports two sizes a pixel apart', () => {
 		expect(nearMissSizes([16, 15])).toEqual([{ a: 15, b: 16 }]);
 	});
 
 	it('says nothing about a real step in the scale', () => {
 		expect(nearMissSizes([16, 24])).toEqual([]);
+	});
+
+	it('says nothing about the adjacent steps of a real type scale', () => {
+		// Tailwind's small end, text-xs through text-xl: every adjacent pair
+		// differs by exactly 2, so an inclusive comparison called a deliberate
+		// scale four defects — on Bootstrap and Material's 14/16 too.
+		expect(nearMissSizes([12, 14, 16, 18, 20])).toEqual([]);
+	});
+
+	it('pins the boundary from both sides', () => {
+		// A threshold no test can move is not a threshold: 2px is the smallest
+		// step a real scale takes, 1px is the typo.
+		expect(nearMissSizes([16, 18])).toEqual([]);
+		expect(nearMissSizes([16, 17])).toEqual([{ a: 16, b: 17 }]);
 	});
 
 	it('says nothing about the same size twice', () => {

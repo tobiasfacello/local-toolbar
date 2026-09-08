@@ -4,7 +4,15 @@ import { readTokens } from '../measure/tokens.js';
 import { readStyleRules, readTypography } from '../measure/typography.js';
 import type { DiagnosticTool, Finding } from './types.js';
 
-/** Two sizes this close are a mistake, not a step in a scale. */
+/**
+ * The first difference that is a step in a scale rather than a mistake.
+ *
+ * Exclusive, so only a 1px difference is a clash. 2px is the smallest step
+ * three major systems deliberately take — Tailwind's `text-sm`/`text-base`,
+ * Bootstrap's and Material's 14/16 — so a 2px difference cannot be evidence
+ * of a mistake, and reporting it turned every correct type scale into four
+ * findings. What is left is the class this exists for: 15px typed for 16px.
+ */
 const MAX_SIZE_CLASH = 2;
 
 /** Past this, a page has no typographic system left to speak of. */
@@ -16,7 +24,8 @@ export interface SizeClash {
 }
 
 /**
- * Pairs of sizes that sit within `MAX_SIZE_CLASH` of a neighbour once sorted.
+ * Pairs of sizes that sit closer than `MAX_SIZE_CLASH` to a neighbour once
+ * sorted.
  *
  * Sorting alone already turns "every pair of nearby elements" into "every
  * pair of nearby values": equal sizes sort next to each other with a
@@ -29,7 +38,7 @@ export const nearMissSizes = (sizes: number[]): SizeClash[] => {
 	const found: SizeClash[] = [];
 	for (let index = 0; index < sorted.length - 1; index += 1) {
 		const difference = sorted[index + 1] - sorted[index];
-		if (difference > 0 && difference <= MAX_SIZE_CLASH) {
+		if (difference > 0 && difference < MAX_SIZE_CLASH) {
 			found.push({ a: sorted[index], b: sorted[index + 1] });
 		}
 	}
