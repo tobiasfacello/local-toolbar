@@ -1,3 +1,4 @@
+import { eachStyleRule } from './style-rules.js';
 import { tokenFor, type TokenIndex } from './tokens.js';
 
 export interface TypographyValue {
@@ -69,23 +70,17 @@ export interface FlatRule {
 }
 
 /**
- * jsdom does not define `CSSSupportsRule` as a global at all (unlike
- * `CSSMediaRule`), so a bare `instanceof CSSSupportsRule` throws a
- * ReferenceError there for every rule, not just `@supports` ones. Real
- * browsers always define the global, so this guard is a no-op in Chrome.
- */
-const isSupportsRule = (rule: CSSRule): rule is CSSSupportsRule =>
-	typeof CSSSupportsRule !== 'undefined' && rule instanceof CSSSupportsRule;
-
-/**
  * Flattens every applicable style rule in the document, in cascade order.
  *
- * Walks every stylesheet and expands every `@media`/`@supports` block, which
- * is the one expensive step `readTypography` needs. Reading a single element
- * calls this once and discards the result, which is fine; a caller reading
- * many elements in the same pass — an audit walking a whole page — should
- * call this once and pass the same result into every `readTypography` call
- * instead, or it repeats the full stylesheet walk per element.
+ * The walk itself is `eachStyleRule`, shared with the token index — including
+ * the part that matters most on the target ecosystem: a rule inside `@layer`
+ * counts, which is where Tailwind v4 puts all of them.
+ *
+ * That walk is the one expensive step `readTypography` needs. Reading a single
+ * element calls this once and discards the result, which is fine; a caller
+ * reading many elements in the same pass — an audit walking a whole page —
+ * should call this once and pass the same result into every `readTypography`
+ * call instead, or it repeats the full stylesheet walk per element.
  *
  * Deliberately returned to the caller rather than cached in here: the
  * caller's own variable is the scope, so the snapshot's lifetime is exactly
@@ -95,34 +90,7 @@ const isSupportsRule = (rule: CSSRule): rule is CSSSupportsRule =>
  */
 export const readStyleRules = (root: Document, view: Window): FlatRule[] => {
 	const flat: FlatRule[] = [];
-	let order = 0;
-
-	const visit = (rules: CSSRuleList, applies: boolean): void => {
-		for (const rule of Array.from(rules)) {
-			const current = order++;
-			if (rule instanceof CSSMediaRule) {
-				let matches = applies;
-				try {
-					matches = applies && view.matchMedia(rule.media.mediaText).matches;
-				} catch {
-					matches = false;
-				}
-				visit(rule.cssRules, matches);
-			} else if (isSupportsRule(rule)) {
-				visit(rule.cssRules, applies);
-			} else if (rule instanceof CSSStyleRule && applies) {
-				flat.push({ rule, order: current });
-			}
-		}
-	};
-
-	for (const sheet of Array.from(root.styleSheets)) {
-		try {
-			visit(sheet.cssRules, true);
-		} catch {
-			// Cross-origin, same as in tokens.ts.
-		}
-	}
+	eachStyleRule(root, view, (rule, order) => flat.push({ rule, order }));
 	return flat;
 };
 

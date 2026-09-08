@@ -7,6 +7,14 @@ const styleSheet = (css: string): void => {
 	document.head.append(style);
 };
 
+/**
+ * A window that answers media conditions, which jsdom's does not have at all:
+ * `window.matchMedia` is undefined there, so a walk that gates on it needs one
+ * supplied to have anything to ask.
+ */
+const view = (matches: (query: string) => boolean): Window =>
+	({ matchMedia: (query: string) => ({ matches: matches(query) }) }) as unknown as Window;
+
 describe('readTokens', () => {
 	beforeEach(() => {
 		document.head.replaceChildren();
@@ -67,6 +75,23 @@ describe('readTokens', () => {
 		styleSheet(':root { --space-3: 24px; --card-padding: var(--space-3); }');
 
 		expect(readTokens().usedWith.has('--space-3')).toBe(false);
+	});
+
+	it('indexes a token declared inside a @media block that applies here', () => {
+		styleSheet('@media (min-width: 1px) { :root { --narrow: 4px; } }');
+
+		expect(readTokens(document, view((query) => query.includes('1px'))).byName.get('--narrow')).toBe(
+			'4px',
+		);
+	});
+
+	it('leaves out a token from a @media block that does not apply at this viewport', () => {
+		// A token indexed from a block that is not in effect names a `var()` that
+		// resolves to nothing here, and an agent told to reach for it writes CSS
+		// that is wrong at this breakpoint.
+		styleSheet('@media (min-width: 1000px) { :root { --wide: 40px; } }');
+
+		expect(readTokens(document, view(() => false)).byName.has('--wide')).toBe(false);
 	});
 
 	// Last on purpose: it replaces `document.styleSheets` with a frozen

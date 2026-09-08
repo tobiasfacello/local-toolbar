@@ -8,6 +8,32 @@ const styleSheet = (css: string): void => {
 	document.head.append(style);
 };
 
+/**
+ * Runs `read` against a document whose only sheet holds `css` one grouping
+ * level down, the way `@layer` holds it.
+ *
+ * `@layer` itself cannot appear here: jsdom's CSS parser fails on it and drops
+ * the entire sheet, so there would be nothing to walk. The block is assembled
+ * instead from real rules plus a stand-in that carries them, which is all the
+ * walk looks at — a rule with `cssRules` on it.
+ */
+const nested = <T>(css: string, read: () => T): T => {
+	const style = document.createElement('style');
+	style.textContent = css;
+	document.head.append(style);
+	const inner = Array.from(document.styleSheets[0].cssRules);
+	style.remove();
+	Object.defineProperty(document, 'styleSheets', {
+		value: [{ cssRules: [{ cssRules: inner }] }],
+		configurable: true,
+	});
+	try {
+		return read();
+	} finally {
+		delete (document as unknown as { styleSheets?: StyleSheetList }).styleSheets;
+	}
+};
+
 describe('readTypography', () => {
 	beforeEach(() => {
 		document.head.replaceChildren();
@@ -104,6 +130,22 @@ describe('readTypography', () => {
 		document.body.append(outer);
 
 		expect(readTypography(element, readTokens()).fontSize.via).toBeNull();
+	});
+
+	it('resolves a token through a rule nested one grouping level down, as @layer nests it', () => {
+		// Tailwind v4 puts every rule inside `@layer`. A walk that discarded those
+		// resolved `via` to null across the entire ecosystem, and the typography
+		// audit then reported CSS that already reaches the token through `var()` as
+		// hardcoded — telling an agent to fix what is not broken.
+		const element = document.createElement('p');
+		element.className = 'title';
+		document.body.append(element);
+
+		const type = nested(':root { --text-lg: 18px; } .title { font-size: var(--text-lg); }', () =>
+			readTypography(element, readTokens()),
+		);
+
+		expect(type.fontSize.via).toBe('--text-lg');
 	});
 
 	it('captures the own text of the element as a sample', () => {

@@ -1,3 +1,5 @@
+import { eachStyleRule } from './style-rules.js';
+
 export interface TokenIndex {
 	/** `--space-3` → `24px` */
 	byName: Map<string, string>;
@@ -30,11 +32,12 @@ const VAR_REFERENCE = /var\(\s*(--[a-zA-Z0-9_-]+)/g;
  * one token's purpose leak into another's through a chain neither `tokenFor`
  * caller is asking about.
  *
- * A cross-origin sheet throws on `cssRules`. Skipping it degrades the index —
- * fewer tokens known, so fewer values explained — but never corrupts it, and a
- * dev overlay that took the page down over a font stylesheet would be worse.
+ * Which rules count is `eachStyleRule`'s decision, shared with the typography
+ * reader: notably a `@media` block that does not apply here declares nothing
+ * this index may claim, since a token that resolves to nothing at the current
+ * viewport is worse than a token the index never heard of.
  */
-export const readTokens = (root: Document = document): TokenIndex => {
+export const readTokens = (root: Document = document, view: Window = window): TokenIndex => {
 	const byName = new Map<string, string>();
 	const usedWith = new Map<string, Set<string>>();
 
@@ -47,29 +50,14 @@ export const readTokens = (root: Document = document): TokenIndex => {
 		}
 	};
 
-	const visit = (rules: CSSRuleList): void => {
-		for (const rule of Array.from(rules)) {
-			if (rule instanceof CSSStyleRule) {
-				const { style } = rule;
-				for (let index = 0; index < style.length; index += 1) {
-					const property = style[index];
-					const value = style.getPropertyValue(property);
-					if (property.startsWith('--')) byName.set(property, normalise(value));
-					else recordUsage(property, value);
-				}
-			} else if ('cssRules' in rule) {
-				visit((rule as CSSGroupingRule).cssRules);
-			}
+	eachStyleRule(root, view, ({ style }) => {
+		for (let index = 0; index < style.length; index += 1) {
+			const property = style[index];
+			const value = style.getPropertyValue(property);
+			if (property.startsWith('--')) byName.set(property, normalise(value));
+			else recordUsage(property, value);
 		}
-	};
-
-	for (const sheet of Array.from(root.styleSheets)) {
-		try {
-			visit(sheet.cssRules);
-		} catch {
-			// Cross-origin. Nothing to do but carry on with the sheets we can read.
-		}
-	}
+	});
 
 	const byValue = new Map<string, string[]>();
 	for (const [name, value] of byName) {

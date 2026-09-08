@@ -80,11 +80,18 @@ export interface GapBreak {
  *
  * "Expected" is the most common gap rather than the mean: a single wrong value
  * drags a mean, and then every gap looks slightly wrong.
+ *
+ * One norm per axis, never one across both. A grid or a wrapped flex row with
+ * `gap: 24px 20px` alternates 24 down and 20 across; a mode drawn from the
+ * mixed population picks whichever is more numerous, and every gap on the other
+ * axis then reports as a break of 4 — a `serious` finding on a deliberate,
+ * extremely common layout. The `frequency >= 2` floor is per axis for the same
+ * reason: two gaps on one axis are not made a norm by a third on the other.
  */
 export const inconsistentGaps = (rects: Rect[]): GapBreak[] => {
 	if (rects.length < 3) return [];
 
-	const gaps: Array<{ axis: 'horizontal' | 'vertical'; value: number; index: number }> = [];
+	const gaps: Array<{ axis: GapBreak['axis']; value: number; index: number }> = [];
 	for (let index = 0; index < rects.length - 1; index += 1) {
 		const relation = relate(rects[index], rects[index + 1]);
 		const gap = relation.vertical ?? relation.horizontal;
@@ -92,18 +99,27 @@ export const inconsistentGaps = (rects: Rect[]): GapBreak[] => {
 	}
 	if (gaps.length < 2) return [];
 
-	const counts = new Map<number, number>();
-	for (const gap of gaps) counts.set(gap.value, (counts.get(gap.value) ?? 0) + 1);
-	const [expected, frequency] = [...counts].sort((a, b) => b[1] - a[1])[0];
-	// Nothing is the norm if the most common value only appears once.
-	if (frequency < 2) return [];
+	const breaks: GapBreak[] = [];
+	for (const axis of ['horizontal', 'vertical'] as const) {
+		const onAxis = gaps.filter((gap) => gap.axis === axis);
+		if (onAxis.length < 2) continue;
 
-	return gaps
-		.filter((gap) => {
+		const counts = new Map<number, number>();
+		for (const gap of onAxis) counts.set(gap.value, (counts.get(gap.value) ?? 0) + 1);
+		const [expected, frequency] = [...counts].sort((a, b) => b[1] - a[1])[0];
+		// Nothing is the norm if the most common value only appears once.
+		if (frequency < 2) continue;
+
+		for (const gap of onAxis) {
 			const difference = Math.abs(gap.value - expected);
-			return difference > 0 && difference < MAX_GAP_DIFFERENCE;
-		})
-		.map((gap) => ({ axis: gap.axis, value: gap.value, expected, index: gap.index }));
+			if (difference > 0 && difference < MAX_GAP_DIFFERENCE) {
+				breaks.push({ axis, value: gap.value, expected, index: gap.index });
+			}
+		}
+	}
+	// Back into sibling order, so the panel reads down the container the way the
+	// user does rather than by whichever axis was walked first.
+	return breaks.sort((a, b) => a.index - b.index);
 };
 
 export interface OffScale {
@@ -162,7 +178,7 @@ export const createLayoutTool = ({ excludeHost, view = window }: LayoutOptions):
 
 	async start(emit) {
 		const scan = (): void => {
-			const index = readTokens(view.document);
+			const index = readTokens(view.document, view);
 			const findings: Finding[] = [];
 
 			for (const container of pageElements(view.document.body, excludeHost)) {

@@ -91,6 +91,43 @@ describe('inconsistentGaps', () => {
 		expect(found[0]).toMatchObject({ axis: 'vertical', value: 31, expected: 24 });
 	});
 
+	it('says nothing about a grid whose two axes are deliberately different', () => {
+		// `gap: 24px 20px` on a wrapped two-column grid: 20 across every row, 24
+		// down between them. A mode drawn from both axes at once picks 20 (the more
+		// numerous), and every 24 then reports as a 4px break — a `serious` finding
+		// on one of the most ordinary layouts there is.
+		const wrapped = [
+			rect(0, 0),
+			rect(120, 0),
+			rect(0, 64),
+			rect(120, 64),
+			rect(0, 128),
+			rect(120, 128),
+		];
+
+		expect(inconsistentGaps(wrapped)).toEqual([]);
+	});
+
+	it('reports a break on one axis while the other stays uniform', () => {
+		// Same wrapped shape with a fourth row 4px too far down: 20/20/20/20 across
+		// is silent, 24/24/28 down carries the one real break.
+		const wrapped = [
+			rect(0, 0),
+			rect(120, 0),
+			rect(0, 64),
+			rect(120, 64),
+			rect(0, 128),
+			rect(120, 128),
+			rect(0, 196),
+			rect(120, 196),
+		];
+
+		const found = inconsistentGaps(wrapped);
+
+		expect(found).toHaveLength(1);
+		expect(found[0]).toMatchObject({ axis: 'vertical', value: 28, expected: 24 });
+	});
+
 	it('says nothing about an outlier right at MAX_GAP_DIFFERENCE', () => {
 		// Same run, but the last gap is 32: a difference of 8 from the mode,
 		// exactly the ceiling, which the auditor treats as a decision, not a typo.

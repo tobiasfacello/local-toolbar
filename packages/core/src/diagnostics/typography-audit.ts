@@ -67,7 +67,7 @@ export const createTypographyTool = ({
 
 	async start(emit) {
 		const scan = (): void => {
-			const index = readTokens(view.document);
+			const index = readTokens(view.document, view);
 			// Flattened once per scan, not once per element: `readTypography` would
 			// otherwise re-walk every stylesheet for every texted element on the
 			// page, which on a real stylesheet is millions of selector matches.
