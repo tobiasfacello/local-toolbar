@@ -155,6 +155,30 @@ describe('offScaleValues', () => {
 		expect(offScaleValues({ top: 0, right: 0, bottom: 0, left: 0 }, 'padding', index)).toEqual([]);
 	});
 
+	it('says nothing about the 1px and 2px padding a user agent gives a form control', () => {
+		// Thirteen of the fourteen false positives one playground page produced
+		// were this: values the browser supplies, measured against a scale they
+		// were never meant to be on.
+		expect(offScaleValues({ top: 2, right: 1, bottom: 2, left: 1 }, 'padding', index)).toEqual([]);
+	});
+
+	it('pins the floor from both sides', () => {
+		// 4px is `p-1` on Tailwind — a real step somebody chose. 3px is not a
+		// step in any scale.
+		expect(offScaleValues({ top: 4, right: 0, bottom: 0, left: 0 }, 'padding', index)).toEqual([
+			{ side: 'top', property: 'padding', value: '4px' },
+		]);
+		expect(offScaleValues({ top: 3, right: 0, bottom: 0, left: 0 }, 'padding', index)).toEqual([]);
+	});
+
+	it('measures the floor against the magnitude, so a negative margin still counts', () => {
+		// A negative margin is as deliberate as a positive one; only its size
+		// says whether anybody chose it.
+		expect(offScaleValues({ top: -20, right: 0, bottom: 0, left: 0 }, 'margin', index)).toEqual([
+			{ side: 'top', property: 'margin', value: '-20px' },
+		]);
+	});
+
 	it('says nothing at all when the page declares no tokens', () => {
 		const empty = { byName: new Map(), byValue: new Map(), usedWith: new Map() };
 

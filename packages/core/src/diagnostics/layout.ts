@@ -129,6 +129,25 @@ export interface OffScale {
 }
 
 /**
+ * Below this an edge is not a spacing decision.
+ *
+ * What it excludes is not authored at all: the 1px and 2px padding a user agent
+ * gives form controls, and the hairline offsets borders and rounding leave
+ * behind. Measuring those against a token scale produces a finding that is
+ * literally true and useless — thirteen of the fourteen false positives one
+ * playground page produced were exactly this. `nearMissAlignments` draws the
+ * same line with `MIN_SIZE` and `MIN_OFFSET`.
+ *
+ * Unconditional, including on a page whose own scale reaches below it. The
+ * alternative — floor only while no declared token is smaller — buys the
+ * ability to report a 1px miss against a `--space-1: 2px`, the least
+ * actionable finding this auditor can make, and pays for it by re-admitting
+ * every user-agent default on every page that happens to declare one small
+ * token.
+ */
+const MIN_EDGE = 4;
+
+/**
  * Edge values that correspond to no token.
  *
  * Silent when the page declares no tokens at all: without a scale there is
@@ -144,7 +163,9 @@ export const offScaleValues = (
 	const found: OffScale[] = [];
 	for (const side of ['top', 'right', 'bottom', 'left'] as const) {
 		const size = edges[side];
-		if (size === 0) continue;
+		// Magnitude, not the signed value: a negative margin is as deliberate as
+		// a positive one, and only its size says whether anybody chose it.
+		if (Math.abs(size) < MIN_EDGE) continue;
 		const value = `${size}px`;
 		if (tokenFor(index, value, property) === null) found.push({ side, property, value });
 	}
