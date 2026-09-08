@@ -65,6 +65,40 @@ const LOOPBACK_ORIGIN = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?
  */
 const allowedOrigin = (origin) => (LOOPBACK_ORIGIN.test(origin ?? '') ? origin : null);
 
+/**
+ * Whether to refuse this request outright rather than merely withhold the
+ * answer.
+ *
+ * Withholding `access-control-allow-origin` stops another site *reading* a
+ * reply. It does not stop the request arriving, and arriving is what changes
+ * state here: `GET /requests` claims the agent's pending request as a side
+ * effect of answering it, and nothing preflights a simple request. So a bare
+ * `<img src>` on any page the developer had open consumed that request, the
+ * real tab then saw an empty queue, and the agent's await reported "a tab is
+ * still working, ask again" forever, for work no tab would ever do. `POST
+ * /requests` with `text/plain` and `POST /comments/:id/resolve` are simple and
+ * state-changing in the same way.
+ *
+ * `Sec-Fetch-Site` is the browser's own account of where a request came from,
+ * and page script cannot forge it. Three of its four values are ours:
+ * `same-origin`, `same-site`, and `none` — which is what the extension's
+ * service worker sends, measured through a real request rather than assumed.
+ *
+ * `cross-site` needs one exception, measured the same way: the npm path
+ * fetches `127.0.0.1:7331` from a page on `localhost:5173`, and localhost and
+ * 127.0.0.1 are different *sites*, so Chrome labels the developer's own dev
+ * server cross-site. What separates it from an attacker's page is the very
+ * thing `allowedOrigin` already decides — a loopback `Origin`, which a page on
+ * the web cannot produce, and which the simple requests that carry no `Origin`
+ * at all (that `<img>`) do not have either.
+ *
+ * An absent header is allowed: it means a client that is not a browser — the
+ * MCP tool's own fetch, curl — which no CORS rule ever protected against, on a
+ * daemon bound to loopback.
+ */
+const foreignSite = (request) =>
+	request.headers['sec-fetch-site'] === 'cross-site' && !allowedOrigin(request.headers.origin);
+
 const send = (response, status, payload, origin) => {
 	const body = JSON.stringify(payload);
 	const allowed = allowedOrigin(origin);
@@ -83,6 +117,14 @@ export const createHttpServer = (store, queue = createRequestQueue()) =>
 		const url = new URL(request.url ?? '/', `http://${HOST}`);
 		/** Every reply carries the same CORS decision, made once from this request. */
 		const reply = (status, payload) => send(response, status, payload, request.headers.origin);
+
+		// Ahead of every route, including the preflight: the refusal has to land
+		// before the side effect, and a 403 written after the routing would arrive
+		// with the request already claimed.
+		if (foreignSite(request)) {
+			reply(403, { error: 'cross-site request refused' });
+			return;
+		}
 
 		if (request.method === 'OPTIONS') {
 			reply(204, {});

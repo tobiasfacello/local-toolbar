@@ -438,6 +438,106 @@ describe('who the daemon lets talk to it from a page', () => {
 	});
 });
 
+describe('what a browser says came from another site', () => {
+	/** Runs the http server over a store and a queue the test can inspect after. */
+	const serving = async (
+		body: (
+			port: number,
+			queue: ReturnType<typeof createRequestQueue>,
+			store: ReturnType<typeof createStore>,
+		) => Promise<void>,
+	) => {
+		const store = createStore(path);
+		const queue = createRequestQueue();
+		const server = createHttpServer(store, queue);
+		await new Promise<void>((resolve) => server.listen(0, HOST, resolve));
+		try {
+			await body((server.address() as { port: number }).port, queue, store);
+		} finally {
+			await new Promise((resolve) => server.close(resolve));
+		}
+	};
+
+	const CROSS_SITE = { 'sec-fetch-site': 'cross-site' };
+
+	it('cannot claim the request the agent is waiting on', async () => {
+		// `GET /requests` is a simple request: nothing preflights it, so
+		// withholding the response header stops the attacker reading the reply
+		// and not the claim that answering it performs. A bare `<img src>` on any
+		// page the developer had open consumed the pending request, the real tab
+		// then saw an empty queue, and the agent's await reported "a tab is still
+		// working, ask again" forever.
+		await serving(async (port, queue) => {
+			const { id } = queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+
+			const response = await fetch(
+				`http://${HOST}:${port}/requests?origin=${encodeURIComponent('http://localhost:5173')}`,
+				{ headers: CROSS_SITE },
+			);
+
+			expect(response.status).toBe(403);
+			// The assertion that matters: a test that only read the status code
+			// would pass while the request was still being consumed, which is the
+			// whole defect.
+			expect(queue.claim('http://localhost:5173')).toEqual([{ id, kind: 'audit', params: {} }]);
+		});
+	});
+
+	it('cannot enqueue work of its own for the browser', async () => {
+		// `POST` carrying `text/plain` is simple in the same way, and it writes.
+		await serving(async (port, queue) => {
+			const response = await fetch(`http://${HOST}:${port}/requests`, {
+				method: 'POST',
+				headers: { ...CROSS_SITE, 'content-type': 'text/plain' },
+				body: JSON.stringify({ origin: 'http://localhost:5173', kind: 'audit', params: {} }),
+			});
+
+			expect(response.status).toBe(403);
+			expect(queue.claim('http://localhost:5173')).toEqual([]);
+		});
+	});
+
+	it('cannot resolve a comment the user is still waiting on', async () => {
+		await serving(async (port, _queue, store) => {
+			await store.sync('http://localhost:5173', [comment()]);
+
+			const response = await fetch(`http://${HOST}:${port}/comments/c1/resolve`, {
+				method: 'POST',
+				headers: CROSS_SITE,
+			});
+
+			expect(response.status).toBe(403);
+			expect(await store.list({ origin: 'http://localhost:5173', status: 'open' })).toHaveLength(1);
+		});
+	});
+
+	it('still lets the extension, the dev server and a non-browser client in', async () => {
+		// Every one of these was measured against a real browser rather than
+		// assumed. The extension's service worker sends `none` and no Origin. The
+		// npm path fetches 127.0.0.1:7331 from a page on localhost:5173, which
+		// Chrome labels **cross-site** — localhost and 127.0.0.1 are different
+		// sites — so its loopback Origin is what separates the developer's own dev
+		// server from an attacker's page. No header at all is a non-browser
+		// client, which CORS never protected against in the first place.
+		await serving(async (port) => {
+			const claim = (headers: Record<string, string>) =>
+				fetch(`http://${HOST}:${port}/requests?origin=${encodeURIComponent('http://localhost:5173')}`, {
+					headers,
+				});
+
+			for (const headers of [
+				{ 'sec-fetch-site': 'none' },
+				{ 'sec-fetch-site': 'same-origin' },
+				{ 'sec-fetch-site': 'same-site' },
+				{ 'sec-fetch-site': 'cross-site', origin: 'http://localhost:5173' },
+				{},
+			]) {
+				expect((await claim(headers)).status).toBe(200);
+			}
+		});
+	});
+});
+
 describe('acks the page can ask for', () => {
 	/** Runs the http server on a free port for the length of one test. */
 	const serving = async (store: unknown, body: (port: number) => Promise<void>) => {
