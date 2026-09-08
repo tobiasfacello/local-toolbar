@@ -120,6 +120,19 @@ const propertyGroup = (property: string): string => {
 };
 
 /**
+ * Shorthands whose longhands do not share one group, so a token inside one says
+ * nothing about which property it was spent on.
+ *
+ * `font: var(--text-lg)/1.2 sans-serif` carries a size, a leading and a family
+ * at once. Recording `font` as the usage refuses `--text-lg` to the `font-size`
+ * question it does answer, which silences a correct lookup; recording nothing
+ * leaves the token unconstrained, which `tokenFor` already reads as "no
+ * evidence" rather than as evidence against. `padding` and friends are absent
+ * because all their longhands land in one group, so they *are* evidence.
+ */
+const OPAQUE_SHORTHANDS = new Set(['font', 'inset', 'inset-block', 'inset-inline']);
+
+/**
  * Whether the token the page multiplies is the whole of its spacing scale.
  *
  * One multiplied declaration is not a generated scale. Bootstrap 5's `.row`
@@ -187,6 +200,7 @@ export const readTokens = (root: Document = document, view: Window = window): To
 			const found = MULTIPLIED_TOKEN.exec(value);
 			if (found) multiplied = found[1] ?? found[2];
 		}
+		if (OPAQUE_SHORTHANDS.has(property)) return;
 		for (const match of value.matchAll(VAR_REFERENCE)) {
 			const name = match[1];
 			const properties = usedWith.get(name);

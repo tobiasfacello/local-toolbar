@@ -283,6 +283,26 @@ describe('readTokens', () => {
 		expect(readTokens().spaceBase).toBeNull();
 	});
 
+	it('records no usage for a shorthand that spans properties of its own', () => {
+		// `font` carries a size, a leading and a family at once, so the token in it
+		// says nothing about which of the three it was spent on. Recording `font`
+		// as the usage refused `--text-lg` to the one question it does answer.
+		styleSheet(':root { --text-lg: 18px; }');
+		styleSheet('.title { font: var(--text-lg)/1.2 sans-serif; }');
+
+		const index = readTokens();
+
+		expect(index.usedWith.has('--text-lg')).toBe(false);
+		expect(tokenFor(index, '18px', 'font-size')).toBe('--text-lg');
+	});
+
+	it('records no usage for inset either, whose longhands are four properties', () => {
+		styleSheet(':root { --space-4: 16px; }');
+		styleSheet('.pinned { inset: var(--space-4); }');
+
+		expect(tokenFor(readTokens(), '16px', 'padding')).toBe('--space-4');
+	});
+
 	it('still records the usage of a longhand that contradicts a query', () => {
 		// A guard on the exclusion above: only a shorthand is evidence-free. A
 		// `--radius-md` spent on `border-radius` must keep refusing a font size.
