@@ -81,6 +81,70 @@ const AUDIT_TOKENS_CSS = `
 	}
 `;
 
+// The negative control the branch went without: every other fixture here, and
+// every token above, is declared in **px**, which is why a defect that made
+// `tokenFor` match nothing at all on a rem-declared scale survived a full
+// branch of review, two browser verifications and 753 tests. The auditors index
+// what the stylesheet wrote and query what getComputedStyle returned, so a
+// scale authored in rem is a different code path from a scale authored in px,
+// and only this fixture exercises it.
+//
+// Everything here is correct on purpose: every padding, every gap and every
+// font-size reaches its value through one of these tokens, so the whole
+// fixture must produce **zero** findings. If it ever produces one, the unit
+// normalisation in measure/tokens.ts has regressed.
+//
+// The values are picked against the rest of this page, not freely. 1.25rem
+// (20px) and 1.5rem (24px) are the two type steps far enough from every size
+// the page already renders — 13px (the UA monospace <kbd>), 15, 16, 18 and the
+// <h1>'s 32 — that near-miss-size stays quiet; 0.75rem (12px) would sit 1px
+// from that 13px <kbd> and fire. None of the spacing values collide with the
+// user-agent margins the page's unstyled chrome produces (16px, 21.44px, 40px),
+// which would silence a finding elsewhere and make this fixture look like it
+// had fixed something.
+//
+// What it deliberately does *not* cover: Tailwind v4 generates most spacing
+// utilities as `calc(var(--spacing) * 4)` rather than declaring a token per
+// step, and no token then holds the computed 16px at all. That is a second,
+// separate cause of the same false positive, and this fixture is not evidence
+// against it.
+const REM_SCALE_CSS = `
+	:root {
+		--rem-space-2: 0.5rem;
+		--rem-space-3: 0.75rem;
+		--rem-space-6: 1.5rem;
+		--rem-text-xl: 1.25rem;
+		--rem-text-2xl: 1.5rem;
+	}
+	.rem-fixture {
+		display: flex;
+		flex-direction: column;
+		gap: var(--rem-space-2);
+	}
+	.rem-stack {
+		display: flex;
+		flex-direction: column;
+		gap: var(--rem-space-6);
+	}
+	.rem-card {
+		margin: 0;
+		padding: var(--rem-space-3);
+		background: #e8ecf1;
+		border: 1px solid #b9c2cf;
+	}
+	.rem-card-title {
+		margin: 0;
+		font-size: var(--rem-text-xl);
+	}
+	.rem-card-total {
+		margin: 0;
+		font-size: var(--rem-text-2xl);
+	}
+	.rem-card-body {
+		margin: 0;
+	}
+`;
+
 // 16px: identical to the page's ambient body text, on purpose. It merges
 // into the existing 16px cluster (difference 0, near-miss-size ignores it)
 // rather than adding a new distinct size for the global scan to trip on —
@@ -211,6 +275,37 @@ function GuardFixture() {
 	);
 }
 
+// Case 6: the rem scale — see REM_SCALE_CSS above. Class-driven rather than
+// inline like its five siblings, and for a reason the auditors care about:
+// tokenFor's evidence for what a token is *for* comes from parsing stylesheet
+// rules, so a `padding: var(--rem-space-3)` written in a `style` prop would
+// leave every token here unconstrained, and an unconstrained spacing token
+// answers a font-size question — which is how a 16px paragraph anywhere on the
+// page would turn into "debería ser var(--rem-space-4)".
+function RemScaleFixture() {
+	const cards = [
+		{ title: 'Tarjeta en rem', body: 'padding: var(--rem-space-3) — 0.75rem, o 12px computados.' },
+		{ title: 'Segunda tarjeta', body: 'La separación entre tarjetas es var(--rem-space-6).' },
+		{ title: 'Tercera tarjeta', body: 'Tres tarjetas: dos separaciones iguales, ninguna sospechosa.' },
+	];
+	return (
+		<div className="rem-fixture">
+			<h3 style={fixtureLabelStyle}>
+				6. Escala declarada en rem, usada correctamente — no debería marcar nada (control negativo)
+			</h3>
+			<div className="rem-stack">
+				{cards.map((card) => (
+					<article className="rem-card" key={card.title}>
+						<h4 className="rem-card-title">{card.title}</h4>
+						<p className="rem-card-body">{card.body}</p>
+					</article>
+				))}
+			</div>
+			<p className="rem-card-total">1.5rem = 24px</p>
+		</div>
+	);
+}
+
 function AuditFixtures() {
 	return (
 		<section style={{ display: 'flex', flexDirection: 'column', gap: 32, marginTop: 24 }}>
@@ -229,6 +324,7 @@ function AuditFixtures() {
 			<OffScaleSizeFixture />
 			<NearMissSizeFixture />
 			<GuardFixture />
+			<RemScaleFixture />
 		</section>
 	);
 }
@@ -237,6 +333,7 @@ export default function App() {
 	return (
 		<>
 			<style>{AUDIT_TOKENS_CSS}</style>
+			<style>{REM_SCALE_CSS}</style>
 			<main>
 				<h1>local-toolbar playground</h1>
 				<p>
