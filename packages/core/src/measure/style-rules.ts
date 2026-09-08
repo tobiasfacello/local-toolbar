@@ -28,12 +28,19 @@ const mediaApplies = (rule: CSSMediaRule, view: Window): boolean => {
  * token that resolves to nothing at this viewport. Both hand an agent a false
  * assertion; they were the same defect pointed two ways.
  *
- * Descent is by the presence of `cssRules` rather than by rule class, which is
- * what carries `@layer`, `@supports` and `@container` for free — and is also
- * what keeps this working in jsdom, where `CSSSupportsRule` and
+ * A grouping rule is descended by the presence of `cssRules` rather than by rule
+ * class, which is what carries `@layer`, `@supports` and `@container` for free —
+ * and is also what keeps this working in jsdom, where `CSSSupportsRule` and
  * `CSSContainerRule` are not defined as globals at all and an `instanceof`
  * against a missing global throws for every rule, not just theirs. `@media` is
  * the exception because its condition is both cheap to evaluate and decisive.
+ *
+ * A `CSSStyleRule` is visited and never descended, even though it can carry
+ * `cssRules` of its own, so **CSS nesting is invisible to `via` resolution**: a
+ * value written inside a nested block resolves to null and gets reported as
+ * hardcoded. Descending it is not the one-line change it looks like — a nested
+ * selector serialises as `& .title`, which `matches()` refuses — so the gap is
+ * recorded in `docs/follow-ups.md` rather than papered over here.
  *
  * A cross-origin sheet throws on `cssRules`. Skipping it degrades what the
  * callers know — fewer tokens, fewer rules — but never corrupts it, and a dev

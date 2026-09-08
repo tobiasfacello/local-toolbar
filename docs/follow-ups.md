@@ -1,0 +1,161 @@
+# Follow-ups
+
+Known limitations and debt, each with the evidence that established it. Written
+down so the next person does not have to re-derive it — several of these were
+found the expensive way.
+
+Ordered by consequence, not by area. The first four change what the tool
+asserts; the rest are wear.
+
+---
+
+## The auditors
+
+### `offScaleValues` cannot model a generated spacing scale
+
+Tailwind v4 declares one `--spacing: 0.25rem` and generates utilities as
+`calc(var(--spacing) * 4)`, so there is no `--space-4` for the reverse index to
+match. The scale is **generative**; `offScaleValues` is built on the premise
+that a scale can be enumerated.
+
+Measured on a correct 47-element v4 page: 63 false `fuera de la escala`
+findings, four per `p-*` element. The auditor now detects a multiplied base and
+**suppresses the space group**, surfacing why through the same `unavailable`
+channel the other tools use — silence where it cannot know, rather than a guess.
+
+The richer fix is to treat an integer or half-step multiple of the base as
+on-scale, which would keep catching an arbitrary `p-[13px]`. It was rejected on
+merit rather than for want of bundle space: v4's half-steps (`p-0.5`, `p-1.5`,
+`p-3.5`) collapse "multiple of the base" to roughly "any even px", and every
+fractional edge a browser produces on its own — a `21.44px` `<h1>` margin — would
+then fail it, which is the same class of false positive in a smaller costume.
+Anyone reopening this should start from that measurement.
+
+### Spacing-scale detection fires on a single declaration
+
+One `margin: calc(var(--x) * -1)` anywhere suppresses the space group for the
+whole page. Bootstrap 5 does exactly that on `.row`.
+
+Judged acceptable for now on two grounds: Bootstrap's spacing utilities compile
+to literal `rem` rather than tokens, so the auditor was producing false
+positives on those pages anyway, and the surfaced note claims only what was
+observed — that this page multiplies this token — rather than anything about the
+design system. Requiring two distinct factors does not separate the cases:
+Bootstrap uses `.5` and `-.5`.
+
+### `offScaleValues` still counts user-agent defaults as authored
+
+`MIN_EDGE = 4` removes the 1–2px input padding, but user-agent values above the
+floor stay — the `16px` body margin, a `21.44px` heading margin, `40px` list
+padding. On the playground fixture page those are nine of the ten remaining
+false positives.
+
+The real fix is distinguishing what the author wrote from what the browser
+supplied, which is separate work and not a threshold change.
+
+### CSS nesting is invisible to `via` resolution
+
+`measure/style-rules.ts` descends grouping rules, but a `CSSStyleRule` that
+carries nested rules is not descended, so a value written inside a nested block
+resolves `via` to null and gets reported as hardcoded — the same false-positive
+class the `@layer` fix closed.
+
+Verified in Chromium: a nested selector serialises as `& .title` and
+`matches()` returns false against it, so this is not a one-line change. The
+walker's own doc comment now names this gap instead of claiming it descends
+anything with `cssRules`.
+
+### Smaller gaps in the cascade simulation
+
+- `beats()` has no `@layer` awareness, so a later layer does not win as it
+  should.
+- `@import`ed sheets are invisible to the walker.
+- `@scope` and `@starting-style` are descended and can yield a wrong `via`.
+  Safe direction, near-zero prevalence today.
+- `specificityOf` remains a declared approximation. It now scores a selector
+  list per selector rather than summing across it, and scores `:where()` at zero
+  and `:is()`/`:not()`/`:has()` at their most specific argument — both were real
+  cascade inversions, on framework preflight and on `@tailwindcss/typography`.
+  What is left is genuine approximation: an escaped identifier, `:nth-child(2 of
+  .a)`, and a `::name` or `,` inside a quoted attribute value.
+
+Note that minification hides the preflight case: lightningcss splits the
+selector list into separate rules, so the defect appears on an unminified dev
+server — which is where this tool runs.
+
+---
+
+## The bridge and the agent channel
+
+### The daemon has no authentication
+
+It is bound to loopback and CORS now reflects only loopback origins, and
+state-changing routes refuse `cross-site` requests via `Sec-Fetch-Site`. Two
+gaps remain, both denial-of-service rather than disclosure:
+
+- A browser that sends no `Sec-Fetch-Site` at all — before Safari 16.4 or
+  Firefox 90 — reopens the simple-`<img>` path. The code's comment justifies the
+  absent header as "a client that is not a browser", which is optimistic rather
+  than wrong.
+- A page on `localhost` at **any port** sends `same-site` with no `Origin` for a
+  bare `<img>`, so anything the developer's own dev server renders can still
+  consume a pending request. Same trust boundary as the npm path, and not
+  closable without authentication.
+
+`http://foo.localhost` is *not* a hole: Chrome reports it as cross-site against
+`localhost`, and it fails the loopback origin test.
+
+### Queue residuals
+
+- Evicting a request that a browser has already claimed is not distinguished
+  from evicting an unclaimed one.
+- `params` on an incoming request are not validated against the tool's schema.
+- Awaiting the same request id twice is not defined.
+- Settling a request after its timeout returns 404, which reads as an error
+  rather than as "too late".
+
+### Other
+
+- The extension relay trusts `payload.origin` from the page.
+- The health backoff can now pause **ack** polling for up to about 30 s, not
+  only request polling. New behaviour, worth watching before it is called
+  correct.
+- `manifest.json` matches `*.localhost` while the origin regex denies it. The
+  extension always fetches from its service worker, so nothing depends on the
+  difference today.
+
+---
+
+## Tests and tooling
+
+- `toRect` is duplicated **four** times across the codebase, not two.
+- `MAX_OFFSET` is one of four tolerance constants that are not linked to each
+  other; a change to one silently disagrees with the rest.
+- The ruler tick test is the weakest on the branch: it passes without
+  intermediate ticks. It should pin what it claims to pin.
+- The `ruler` icon is shared by three palette commands.
+- `byValue.size` now holds up to two entries per token, since values are indexed
+  both as authored and as computed px. Nothing reads it as a token count today;
+  nothing should start.
+- The extension has been exercised in the Chromium that `agent-browser` drives,
+  **not in Arc**, where it is actually loaded. Arc runs without a remote
+  debugging port and enabling one means quitting the user's browser, so this gap
+  is deliberate rather than an oversight. The auditors and the npm-path
+  transport are covered; the service-worker path in Arc specifically is not.
+
+---
+
+## A note on method
+
+Three defects on this branch survived a full review because a fixture was
+convenient rather than representative: a token removed from a fixture to dodge a
+collision, and a playground that declares every token in `px` while the target
+ecosystem declares them in `rem`. Each cost a round to find.
+
+Two habits caught them and are worth keeping. **Measure both directions** — the
+suite proved the auditors fire long before anything asked whether they stay
+quiet, and the question that finally asked produced four false-positive bugs.
+And **prove a silence is discrimination**: inject a known defect and confirm the
+auditor still fires on exactly that edge. A zero that cannot be made non-zero is
+indistinguishable from a dead auditor, and one falling count on this branch
+turned out to be a broken property gate rather than progress.
