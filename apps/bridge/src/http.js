@@ -35,15 +35,43 @@ const readJson = (request) =>
 		request.on('error', reject);
 	});
 
-const send = (response, status, payload) => {
+/**
+ * A page allowed to talk to this daemon from a browser.
+ *
+ * `https` as well as `http`: a dev server started with TLS on localhost is still
+ * loopback, and refusing it would break the npm path for no gain. What the shape
+ * excludes is everything that is not the developer's own machine — including
+ * names that merely start with one, like `localhost.evil.example`.
+ */
+const LOOPBACK_ORIGIN = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/;
+
+/**
+ * Reflects the caller's origin when it is a loopback one, and grants nothing
+ * otherwise.
+ *
+ * This used to echo `*`. That was already loose while the only thing behind it
+ * was comments; it stopped being tolerable once `/requests` and `/results`
+ * landed, because any page the developer happened to have open could then read a
+ * pending request id and settle it with fabricated findings — invented
+ * `file:line` claims delivered into an MCP tool's output, which the agent acts
+ * on. The daemon is still deliberately permissive: it has no authentication at
+ * all, because it is a dev tool bound to loopback that must work the moment it
+ * starts. What it no longer does is extend that permissiveness to the whole web.
+ *
+ * A `PUT`/`POST` carrying `content-type: application/json` is not a simple
+ * request, so it preflights — which means a denied origin is blocked from
+ * writing, not merely from reading the answer. The extension's service worker
+ * has host permissions and sends no `Origin` at all, so it never needed this.
+ */
+const allowedOrigin = (origin) => (LOOPBACK_ORIGIN.test(origin ?? '') ? origin : null);
+
+const send = (response, status, payload, origin) => {
 	const body = JSON.stringify(payload);
+	const allowed = allowedOrigin(origin);
 	response.writeHead(status, {
 		'content-type': 'application/json',
 		'content-length': Buffer.byteLength(body),
-		// The extension's service worker has host permissions and does not need
-		// this, but the npm path fetches straight from the page. Loopback-bound
-		// and dev-only, so the wildcard costs nothing.
-		'access-control-allow-origin': '*',
+		...(allowed ? { 'access-control-allow-origin': allowed } : {}),
 		'access-control-allow-headers': 'content-type',
 		'access-control-allow-methods': 'GET, PUT, POST, OPTIONS',
 	});
@@ -53,14 +81,16 @@ const send = (response, status, payload) => {
 export const createHttpServer = (store, queue = createRequestQueue()) =>
 	createServer((request, response) => {
 		const url = new URL(request.url ?? '/', `http://${HOST}`);
+		/** Every reply carries the same CORS decision, made once from this request. */
+		const reply = (status, payload) => send(response, status, payload, request.headers.origin);
 
 		if (request.method === 'OPTIONS') {
-			send(response, 204, {});
+			reply(204, {});
 			return;
 		}
 
 		if (url.pathname === '/health') {
-			send(response, 200, { ok: true, signature: SIGNATURE });
+			reply(200, { ok: true, signature: SIGNATURE });
 			return;
 		}
 
@@ -70,13 +100,13 @@ export const createHttpServer = (store, queue = createRequestQueue()) =>
 					const origin = payload?.origin;
 					const comments = Array.isArray(payload?.comments) ? payload.comments : [];
 					if (typeof origin !== 'string' || !origin) {
-						send(response, 400, { error: 'origin is required' });
+						reply(400, { error: 'origin is required' });
 						return;
 					}
 					const { resolvedByAgent } = await store.sync(origin, comments);
-					send(response, 200, { ok: true, count: comments.length, resolvedByAgent });
+					reply(200, { ok: true, count: comments.length, resolvedByAgent });
 				})
-				.catch((error) => send(response, 400, { error: String(error.message ?? error) }));
+				.catch((error) => reply(400, { error: String(error.message ?? error) }));
 			return;
 		}
 
@@ -84,8 +114,8 @@ export const createHttpServer = (store, queue = createRequestQueue()) =>
 		if (resolveMatch && request.method === 'POST') {
 			store
 				.setStatus(decodeURIComponent(resolveMatch[1]), 'resolved')
-				.then((found) => send(response, found ? 200 : 404, { ok: found }))
-				.catch((error) => send(response, 500, { error: String(error.message ?? error) }));
+				.then((found) => reply(found ? 200 : 404, { ok: found }))
+				.catch((error) => reply(500, { error: String(error.message ?? error) }));
 			return;
 		}
 
@@ -102,7 +132,7 @@ export const createHttpServer = (store, queue = createRequestQueue()) =>
 		 * confuse the sync that follows.
 		 */
 		if (url.pathname === '/acks' && request.method === 'GET') {
-			send(response, 200, { ids: store.pendingAcks(url.searchParams.get('origin') ?? undefined) });
+			reply(200, { ids: store.pendingAcks(url.searchParams.get('origin') ?? undefined) });
 			return;
 		}
 
@@ -122,27 +152,27 @@ export const createHttpServer = (store, queue = createRequestQueue()) =>
 					const origin = payload?.origin;
 					const kind = payload?.kind;
 					if (typeof origin !== 'string' || !origin) {
-						send(response, 400, { error: 'origin is required' });
+						reply(400, { error: 'origin is required' });
 						return;
 					}
 					if (typeof kind !== 'string' || !kind) {
-						send(response, 400, { error: 'kind is required' });
+						reply(400, { error: 'kind is required' });
 						return;
 					}
 					const { id } = queue.enqueue({ origin, kind, params: payload?.params ?? {} });
-					send(response, 200, { id });
+					reply(200, { id });
 				})
-				.catch((error) => send(response, 400, { error: String(error.message ?? error) }));
+				.catch((error) => reply(400, { error: String(error.message ?? error) }));
 			return;
 		}
 
 		if (url.pathname === '/requests' && request.method === 'GET') {
 			const origin = url.searchParams.get('origin');
 			if (!origin) {
-				send(response, 400, { error: 'origin is required' });
+				reply(400, { error: 'origin is required' });
 				return;
 			}
-			send(response, 200, { requests: queue.claim(origin) });
+			reply(200, { requests: queue.claim(origin) });
 			return;
 		}
 
@@ -151,16 +181,16 @@ export const createHttpServer = (store, queue = createRequestQueue()) =>
 				.then((payload) => {
 					const id = payload?.id;
 					if (typeof id !== 'string' || !id) {
-						send(response, 400, { error: 'id is required' });
+						reply(400, { error: 'id is required' });
 						return;
 					}
 					// Whatever the browser could not produce still counts as an
 					// answer — null, same as a timeout, not a 400. The one thing that
 					// is actually an error here is an id nobody enqueued.
 					const found = queue.settle(id, payload?.result ?? null);
-					send(response, found ? 200 : 404, { ok: found });
+					reply(found ? 200 : 404, { ok: found });
 				})
-				.catch((error) => send(response, 400, { error: String(error.message ?? error) }));
+				.catch((error) => reply(400, { error: String(error.message ?? error) }));
 			return;
 		}
 
@@ -171,12 +201,12 @@ export const createHttpServer = (store, queue = createRequestQueue()) =>
 					url: url.searchParams.get('url') ?? undefined,
 					status: url.searchParams.get('status') ?? 'open',
 				})
-				.then((comments) => send(response, 200, { comments }))
-				.catch((error) => send(response, 500, { error: String(error.message ?? error) }));
+				.then((comments) => reply(200, { comments }))
+				.catch((error) => reply(500, { error: String(error.message ?? error) }));
 			return;
 		}
 
-		send(response, 404, { error: 'not found' });
+		reply(404, { error: 'not found' });
 	});
 
 /**

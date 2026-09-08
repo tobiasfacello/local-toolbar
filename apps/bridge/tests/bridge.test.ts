@@ -372,6 +372,72 @@ describe('http', () => {
 	});
 });
 
+describe('who the daemon lets talk to it from a page', () => {
+	/** Runs the http server on a free port for the length of one test. */
+	const serving = async (body: (port: number) => Promise<void>) => {
+		const server = createHttpServer(createStore(path));
+		await new Promise<void>((resolve) => server.listen(0, HOST, resolve));
+		try {
+			await body((server.address() as { port: number }).port);
+		} finally {
+			await new Promise((resolve) => server.close(resolve));
+		}
+	};
+
+	const allowedFor = async (port: number, origin?: string) => {
+		const response = await fetch(`http://${HOST}:${port}/health`, {
+			headers: origin ? { origin } : {},
+		});
+		expect(response.status).toBe(200);
+		return response.headers.get('access-control-allow-origin');
+	};
+
+	it('reflects a loopback origin, which is the only kind a dev server has', async () => {
+		await serving(async (port) => {
+			expect(await allowedFor(port, 'http://localhost:5173')).toBe('http://localhost:5173');
+			expect(await allowedFor(port, 'http://127.0.0.1:8000')).toBe('http://127.0.0.1:8000');
+			expect(await allowedFor(port, 'http://[::1]:3000')).toBe('http://[::1]:3000');
+		});
+	});
+
+	it('allows no origin at all for a page that is not on loopback', async () => {
+		// The exposure this closes: with `*` echoed, any page the developer happens
+		// to have open could read a pending request id from `/requests` and settle
+		// it through `/results` with invented findings — `file:line` claims the
+		// agent then acts on. A `PUT` carrying JSON preflights, so a denied ACAO
+		// blocks the write and not only the read.
+		await serving(async (port) => {
+			expect(await allowedFor(port, 'https://evil.example')).toBeNull();
+			expect(await allowedFor(port, 'http://localhost.evil.example')).toBeNull();
+			expect(await allowedFor(port, 'null')).toBeNull();
+		});
+	});
+
+	it('still answers a request that carries no Origin, which is the extension path', async () => {
+		// The extension's service worker has host permissions and never sends one.
+		await serving(async (port) => {
+			expect(await allowedFor(port)).toBeNull();
+		});
+	});
+
+	it('answers a preflight without granting the origin that asked', async () => {
+		await serving(async (port) => {
+			const denied = await fetch(`http://${HOST}:${port}/results`, {
+				method: 'OPTIONS',
+				headers: { origin: 'https://evil.example' },
+			});
+			expect(denied.status).toBe(204);
+			expect(denied.headers.get('access-control-allow-origin')).toBeNull();
+
+			const allowed = await fetch(`http://${HOST}:${port}/results`, {
+				method: 'OPTIONS',
+				headers: { origin: 'http://localhost:5173' },
+			});
+			expect(allowed.headers.get('access-control-allow-origin')).toBe('http://localhost:5173');
+		});
+	});
+});
+
 describe('acks the page can ask for', () => {
 	/** Runs the http server on a free port for the length of one test. */
 	const serving = async (store: unknown, body: (port: number) => Promise<void>) => {
