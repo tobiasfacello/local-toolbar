@@ -39,19 +39,92 @@ interface Candidate {
 	important: boolean;
 }
 
+/** `::x`, plus the four one-colon spellings the originals still answer to. */
+const PSEUDO_ELEMENT = /::[\w-]+|:(?:before|after|first-line|first-letter)\b/g;
+
 /**
- * Approximates selector specificity.
+ * Approximates one complex selector's specificity.
  *
- * Deliberately rough: it decides which of two rules named the token, and the
- * cases where an approximation loses are cases where both rules set the same
- * value anyway. A correct implementation would need a selector parser, which is
- * a dependency this file does not justify.
+ * Deliberately rough: it decides which of two rules named the token, and a
+ * correct implementation would need a selector parser, which is a dependency
+ * this file does not justify. What an approximation may not do is invert the
+ * cascade on a framework's preflight, so a pseudo-element is counted where the
+ * spec puts it — the element column — rather than as a class.
  */
-const specificityOf = (selector: string): number => {
+const scoreOf = (selector: string): number => {
 	const ids = (selector.match(/#[\w-]+/g) ?? []).length;
-	const classes = (selector.match(/\.[\w-]+|\[[^\]]+\]|:[\w-]+/g) ?? []).length;
-	const elements = (selector.match(/(?:^|[ >+~])([a-zA-Z][\w-]*)/g) ?? []).length;
+	const pseudoElements = (selector.match(PSEUDO_ELEMENT) ?? []).length;
+	const classes = (selector.match(/\.[\w-]+|\[[^\]]+\]|:[\w-]+/g) ?? []).length - pseudoElements;
+	const elements = (selector.match(/(?:^|[ >+~])([a-zA-Z][\w-]*)/g) ?? []).length + pseudoElements;
 	return ids * 10000 + classes * 100 + elements;
+};
+
+/**
+ * The selectors a list holds, split on the commas that separate them and no
+ * others.
+ *
+ * A comma inside `:is()`, `:not()`, `:where()` or an attribute value belongs to
+ * the selector around it. Splitting there leaves two fragments that parse as
+ * nothing, match no element and score neither selector — a worse answer than
+ * not splitting at all.
+ */
+const selectorList = (selectorText: string): string[] => {
+	const selectors: string[] = [];
+	let depth = 0;
+	let quote = '';
+	let start = 0;
+	for (let index = 0; index < selectorText.length; index += 1) {
+		const character = selectorText[index];
+		if (quote) {
+			if (character === quote) quote = '';
+		} else if (character === '"' || character === "'") quote = character;
+		else if (character === '(' || character === '[') depth += 1;
+		else if (character === ')' || character === ']') depth -= 1;
+		else if (character === ',' && depth === 0) {
+			selectors.push(selectorText.slice(start, index).trim());
+			start = index + 1;
+		}
+	}
+	selectors.push(selectorText.slice(start).trim());
+	return selectors;
+};
+
+const appliesTo = (element: Element, selector: string): boolean => {
+	try {
+		return element.matches(selector);
+	} catch {
+		// A selector this engine cannot parse says nothing about the others in the
+		// list — jsdom throws on `::file-selector-button`, browsers do not.
+		return false;
+	}
+};
+
+/**
+ * What this rule is worth against this element: the highest specificity among
+ * the selectors in its list that actually match.
+ *
+ * Per selector, never summed across the commas. Tailwind's preflight declares
+ * `button, input, select, optgroup, textarea, ::file-selector-button { font:
+ * inherit }`, and summed that list scored 105 against `.text-sm`'s 100 — so a
+ * literal `inherit` won the simulated cascade and the audit told every
+ * correctly-sized `<button>` on a v4 page to replace `var(--text-sm)` with
+ * `var(--text-sm)`. Matching is what makes one selector of a list the relevant
+ * one: against a `<button>` that rule is worth 1.
+ */
+export const specificityOf = (selectorText: string, element: Element): number => {
+	let matched = -1;
+	let highest = 0;
+	for (const selector of selectorList(selectorText)) {
+		const score = scoreOf(selector);
+		if (score > highest) highest = score;
+		// Ordered so the cheap comparison rules out the selector match, which is
+		// the expensive half, for every selector that could not win anyway.
+		if (score > matched && appliesTo(element, selector)) matched = score;
+	}
+	// Nothing matched: a list of pseudo-elements, which match no element by
+	// definition, or selectors this engine cannot parse. The highest of them is
+	// still a per-selector answer, which is the half of this that was wrong.
+	return matched >= 0 ? matched : highest;
 };
 
 const varNameIn = (value: string | null | undefined): string | null =>
@@ -140,7 +213,7 @@ const varReferences = (element: Element, rules: FlatRule[]): Record<Property, st
 				if (!value) continue;
 				const candidate: Candidate = {
 					name: varNameIn(value),
-					specificity: specificityOf(rule.selectorText),
+					specificity: specificityOf(rule.selectorText, node),
 					order,
 					important: rule.style.getPropertyPriority(property) === 'important',
 				};

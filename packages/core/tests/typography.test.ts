@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { readTokens } from '../src/measure/tokens.js';
-import { readTypography } from '../src/measure/typography.js';
+import { readTypography, specificityOf } from '../src/measure/typography.js';
 
 const styleSheet = (css: string): void => {
 	const style = document.createElement('style');
@@ -162,6 +162,33 @@ describe('readTypography', () => {
 		expect(type.fontSize.via).toBe('--text-lg');
 	});
 
+	it('lets a class win over the preflight selector list competing with it', () => {
+		// Tailwind v4's preflight resets form controls with a selector *list*:
+		// `button, input, select, optgroup, textarea, ::file-selector-button {
+		// font: inherit }`, which Chrome expands into a readable `font-size:
+		// inherit`. Summed across the commas that list scored 105 against
+		// `.text-sm`'s 100, so the literal won the simulated cascade and the
+		// audit told every correctly-sized button to replace `var(--text-sm)`
+		// with `var(--text-sm)`.
+		//
+		// Spelled here the way Bootstrap's reboot spells the same reset, because
+		// jsdom throws on `::file-selector-button` in `matches()` and would skip
+		// the rule altogether — see the `specificityOf` tests below for the v4
+		// selector itself.
+		styleSheet(':root { --text-sm: 0.875rem; }');
+		styleSheet("button, [type='button'], [type='reset'], [type='submit'] { font-size: inherit; }");
+		styleSheet('.text-sm { font-size: var(--text-sm); }');
+		const element = document.createElement('button');
+		element.className = 'text-sm';
+		element.textContent = 'Guardar';
+		document.body.append(element);
+
+		const size = readTypography(element, readTokens()).fontSize;
+
+		expect(size.via).toBe('--text-sm');
+		expect(size.matches).toBeNull();
+	});
+
 	it('captures the own text of the element as a sample', () => {
 		const element = document.createElement('p');
 		element.textContent = 'Sobre mí';
@@ -176,5 +203,52 @@ describe('readTypography', () => {
 		document.body.append(element);
 
 		expect(readTypography(element, readTokens()).sample).toHaveLength(41);
+	});
+});
+
+describe('specificityOf', () => {
+	beforeEach(() => {
+		document.body.replaceChildren();
+	});
+
+	const button = (): Element => {
+		const element = document.createElement('button');
+		document.body.append(element);
+		return element;
+	};
+
+	it('scores a selector list per selector rather than summing across the commas', () => {
+		// Tailwind v4's preflight, verbatim. Summed it scores 105 — five element
+		// names plus the pseudo-element counted as a class — and beats a `.text-sm`
+		// that any of those controls is also using. Against a `<button>` the only
+		// selector that decides anything is `button`.
+		expect(
+			specificityOf('button, input, select, optgroup, textarea, ::file-selector-button', button()),
+		).toBe(1);
+	});
+
+	it('counts a pseudo-element in the element column, not the class column', () => {
+		expect(specificityOf('button::file-selector-button', button())).toBe(2);
+		expect(specificityOf('p:first-line', button())).toBe(2);
+	});
+
+	it('does not split a comma that belongs to a selector rather than to the list', () => {
+		// `:is(.a, .b)` split on its own comma leaves two fragments that parse as
+		// nothing, and the score then describes neither selector.
+		const span = document.createElement('span');
+		span.className = 'a';
+		span.title = 'a,b';
+		document.body.append(span);
+
+		expect(specificityOf(':is(.a, .b), .other', span)).toBe(300);
+		expect(specificityOf('[title="a,b"], .other', span)).toBe(100);
+	});
+
+	it('falls back to the highest selector in the list when none of them match', () => {
+		// A list of pseudo-elements matches nothing by definition, and a selector
+		// this engine cannot parse is indistinguishable from one that does not
+		// apply. Either way the answer stays per-selector, which is the half of
+		// this that was wrong.
+		expect(specificityOf('::before, ::after', button())).toBe(1);
 	});
 });
