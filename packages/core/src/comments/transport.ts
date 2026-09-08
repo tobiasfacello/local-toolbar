@@ -208,10 +208,16 @@ export const createAgentTransport = (
 	 * extension relays when it is there, and the npm path reaches loopback from
 	 * the page directly.
 	 *
-	 * Null rather than an empty list when neither route got an answer: "the agent
+	 * Null rather than an empty list when nothing answered at all: "the agent
 	 * resolved nothing" and "nobody was listening" are the same value to a caller
 	 * that only counts ids, and `pollAcks` has to tell them apart to know whether
 	 * the channel is still alive.
+	 *
+	 * A status the daemon chose is not that case, though — it is still an answer,
+	 * so it stays an empty list. A daemon from an older release answers 404 here
+	 * (observed in the browser against the published one), and calling that
+	 * "unreachable" would put "no agent listening" in front of a user whose agent
+	 * is listening, and re-probe `/health` on every round for the life of the tab.
 	 */
 	const askAcks = async (origin: string): Promise<string[] | null> => {
 		try {
@@ -223,7 +229,7 @@ export const createAgentTransport = (
 			const response = await fetch(
 				`${DAEMON_ORIGIN}/acks?origin=${encodeURIComponent(origin)}`,
 			);
-			if (!response.ok) return null;
+			if (!response.ok) return [];
 			return ((await response.json()) as AckReply).ids ?? [];
 		} catch {
 			return null;
@@ -247,7 +253,7 @@ export const createAgentTransport = (
 			const response = await fetch(
 				`${DAEMON_ORIGIN}/requests?origin=${encodeURIComponent(origin)}`,
 			);
-			if (!response.ok) return null;
+			if (!response.ok) return [];
 			return ((await response.json()) as RequestsReply).requests ?? [];
 		} catch {
 			return null;

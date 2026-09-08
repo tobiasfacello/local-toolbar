@@ -559,6 +559,34 @@ describe('a daemon that goes away mid-session', () => {
 		expect(calls.length).toBe(afterFailure);
 	});
 
+	it('does not call a daemon gone just because it answered with a status', async () => {
+		// Found in the browser, against the published daemon: it has no GET
+		// /requests route yet and answers 404. That is an answer, so the channel is
+		// up — treating it as gone would put "no agent listening" in front of a
+		// user whose agent is listening, and re-probe `/health` on every round for
+		// the life of the tab.
+		const calls: string[] = [];
+		vi.stubGlobal('fetch', (url: string) => {
+			const path = new URL(String(url)).pathname;
+			calls.push(path);
+			if (path === '/requests') {
+				return Promise.resolve({ ok: false, status: 404, json: async () => ({}) } as Response);
+			}
+			return Promise.resolve({ ok: true, json: async () => ({ ok: true, ids: [] }) } as Response);
+		});
+
+		const transport = createAgentTransport();
+		transport.sync([]);
+		await settle();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(transport.reachable()).toBe(true);
+
+		calls.length = 0;
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(calls).toEqual(['/acks', '/requests']);
+	});
+
 	it('comes back on its own once the daemon answers again', async () => {
 		const alive = { now: true };
 		const calls: string[] = [];
