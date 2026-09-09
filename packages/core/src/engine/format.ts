@@ -191,8 +191,19 @@ export const formatMeasurement = (measurement: Measurement): string => {
 	if (measurement.typography) lines.push(...describeTypography(measurement.typography));
 
 	if (measurement.color) {
-		const { foreground, background, contrast } = measurement.color;
-		lines.push(`  color — ${foreground} sobre ${background} (${round(contrast)}:1)`);
+		const { foreground, background, contrast, unresolved } = measurement.color;
+		// No ratio at all rather than a ratio against a background that is not on
+		// screen: an agent handed `#ffffff sobre #ffffff (1:1)` for white text on a
+		// gradient hero goes and fixes a failure that does not exist. Whichever
+		// side did resolve is still worth reporting, so it rides along.
+		if (contrast === null) {
+			const known = [foreground && `texto ${foreground}`, background && `fondo ${background}`]
+				.filter(Boolean)
+				.join(', ');
+			lines.push(`  color — sin contraste: ${unresolved}${known ? ` (${known})` : ''}`);
+		} else {
+			lines.push(`  color — ${foreground} sobre ${background} (${round(contrast)}:1)`);
+		}
 	}
 
 	if (measurement.relation) {

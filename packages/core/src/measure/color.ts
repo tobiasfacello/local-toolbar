@@ -16,10 +16,22 @@ export interface ColorSample {
 }
 
 export interface ColorReading {
-	foreground: string;
-	background: string;
-	/** WCAG 2.1 ratio between them, 1 to 21. */
-	contrast: number;
+	/** Null when the element's own colour is in a notation this cannot read. */
+	foreground: string | null;
+	/** Null when the climb met a layer this cannot sample — see `unresolved`. */
+	background: string | null;
+	/** WCAG 2.1 ratio between them, 1 to 21, or null when either side is missing. */
+	contrast: number | null;
+	/**
+	 * Why there is no ratio, in the user's language; null when there is one.
+	 *
+	 * A contrast number the tool cannot stand behind must not be emitted at all:
+	 * the panel badges it, an agent acts on it, and both are then working from a
+	 * failure that does not exist. Saying which half is missing is the only
+	 * honest thing left, and it is also actionable — "the background is a
+	 * gradient" tells a reader to check it by eye rather than to go fix nothing.
+	 */
+	unresolved: string | null;
 }
 
 const clamp = (value: number, min = 0, max = 1): number => Math.min(max, Math.max(min, value));
@@ -51,6 +63,121 @@ const parseAlpha = (value: string | undefined): number | null => {
 	return clamp(trimmed.endsWith('%') ? parsed / 100 : parsed);
 };
 
+/**
+ * The CSS Color 4 notations `getComputedStyle` answers with, and the body inside
+ * the parentheses.
+ *
+ * Chrome does not convert these to `rgb()` the way it does hex, `hsl()` and the
+ * named colours: a colour declared in a space outside sRGB is serialised back in
+ * that space. **Tailwind v4's whole default palette is `oklch()`**, so a parser
+ * that knew only `#hex` and `rgb()` read the entire target ecosystem as "no
+ * colour" — the background then falling back to white and the foreground to a
+ * hardcoded black, which reports white-on-dark text as black-on-white at 21:1.
+ */
+const MODERN = /^(oklch|oklab|lch|lab|color)\(([^)]*)\)$/;
+
+/**
+ * One component of a modern colour function: a number, a percentage of `full`,
+ * or the `none` CSS Color 4 allows for a missing channel.
+ *
+ * `none` is zero rather than null. It means "this channel carries no
+ * information", and every space here treats the absence of chroma or of a
+ * lightness offset as zero — refusing the whole colour over it would lose a
+ * reading that is perfectly well defined.
+ */
+const parseComponent = (value: string | undefined, full: number): number | null => {
+	if (value === undefined) return null;
+	if (value === 'none') return 0;
+	const percent = value.endsWith('%');
+	const numeric = percent ? value.slice(0, -1) : value.replace(/deg$/, '');
+	if (!NUMERIC.test(numeric)) return null;
+	const parsed = Number.parseFloat(numeric);
+	if (!Number.isFinite(parsed)) return null;
+	return percent ? (parsed / 100) * full : parsed;
+};
+
+/** Gamma-encodes one linear-light sRGB channel into the 0–255 a `ColorSample` holds. */
+const encode = (linear: number): number => {
+	// The low branch also catches every negative, which is an out-of-gamut
+	// channel: `(-0.1) ** (1 / 2.4)` is NaN, and one NaN channel would poison the
+	// hex and every ratio derived from it. Clamping is what a browser does when it
+	// paints one.
+	const value = linear <= 0.0031308 ? linear * 12.92 : 1.055 * linear ** (1 / 2.4) - 0.055;
+	return clamp(value) * 255;
+};
+
+/** Oklab's rectangular form to sRGB — the inverse of `colorToOklch`'s forward pass. */
+const fromOklab = (lightness: number, a: number, b: number, alpha: number): ColorSample => {
+	const l = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+	const m = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+	const s = (lightness - 0.0894841775 * a - 1.291485548 * b) ** 3;
+	return {
+		red: encode(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+		green: encode(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+		blue: encode(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
+		alpha,
+	};
+};
+
+/** The D50 white point CSS Color 4 defines `lab()` and `lch()` against. */
+const D50 = [0.3457 / 0.3585, 1, (1 - 0.3457 - 0.3585) / 0.3585];
+
+/** CIE Lab to sRGB, through XYZ under D50 and the Bradford-adapted sRGB matrix. */
+const fromLab = (lightness: number, a: number, b: number, alpha: number): ColorSample => {
+	const fy = (lightness + 16) / 116;
+	const invert = (f: number): number =>
+		f ** 3 > 216 / 24389 ? f ** 3 : (116 * f - 16) / (24389 / 27);
+	const x = invert(fy + a / 500) * D50[0];
+	const y = (lightness > 8 ? fy ** 3 : lightness / (24389 / 27)) * D50[1];
+	const z = invert(fy - b / 200) * D50[2];
+	return {
+		red: encode(3.1341359569958707 * x - 1.6173863321612538 * y - 0.4906619460083532 * z),
+		green: encode(-0.978795502912616 * x + 1.9161404439613447 * y + 0.03344273116131949 * z),
+		blue: encode(0.07195537988411677 * x - 0.2289768264158322 * y + 1.405386058324125 * z),
+		alpha,
+	};
+};
+
+/**
+ * Reads one of the modern notations, or null for a colour space this cannot
+ * convert.
+ *
+ * Null is the honest answer for `color(display-p3 …)` and its siblings: each
+ * needs a matrix of its own, and this file's callers now read "no colour" as no
+ * reading rather than as white, so a space nobody on the target ecosystem writes
+ * costs a missing number instead of a wrong one.
+ */
+const parseModern = (name: string, body: string): ColorSample | null => {
+	const parts = body.replace(/\//g, ' / ').split(/[\s,]+/).filter(Boolean);
+	const slash = parts.indexOf('/');
+	const alpha = slash < 0 ? 1 : parseAlpha(parts[slash + 1]);
+	const channels = slash < 0 ? parts : parts.slice(0, slash);
+	if (alpha === null) return null;
+
+	if (name === 'color') {
+		const space = channels[0];
+		if (space !== 'srgb' && space !== 'srgb-linear') return null;
+		const rgb = [1, 2, 3].map((index) => parseComponent(channels[index], 1));
+		if (rgb.some((channel) => channel === null)) return null;
+		const [red, green, blue] = rgb as number[];
+		return space === 'srgb'
+			? { red: clamp(red) * 255, green: clamp(green) * 255, blue: clamp(blue) * 255, alpha }
+			: { red: encode(red), green: encode(green), blue: encode(blue), alpha };
+	}
+
+	const polar = name === 'oklch' || name === 'lch';
+	const ok = name.startsWith('ok');
+	// What a percentage means per space: Oklab's lightness runs 0–1 where CIE
+	// Lab's runs 0–100, and each has its own reference chroma.
+	const lightness = parseComponent(channels[0], ok ? 1 : 100);
+	const second = parseComponent(channels[1], ok ? 0.4 : polar ? 150 : 125);
+	const third = parseComponent(channels[2], polar ? 360 : ok ? 0.4 : 125);
+	if (lightness === null || second === null || third === null) return null;
+	const a = polar ? second * Math.cos((third * Math.PI) / 180) : second;
+	const b = polar ? second * Math.sin((third * Math.PI) / 180) : third;
+	return ok ? fromOklab(lightness, a, b, alpha) : fromLab(lightness, a, b, alpha);
+};
+
 export const parseCssColor = (value: string): ColorSample | null => {
 	const input = value.trim().toLowerCase();
 	if (!input || input === 'transparent') return null;
@@ -72,6 +199,9 @@ export const parseCssColor = (value: string): ColorSample | null => {
 			alpha: expanded.length === 8 ? Number.parseInt(expanded.slice(6, 8), 16) / 255 : 1,
 		};
 	}
+
+	const modern = MODERN.exec(input);
+	if (modern) return parseModern(modern[1], modern[2]);
 
 	const match = input.match(/^rgba?\((.*)\)$/);
 	if (!match) return null;
@@ -172,20 +302,37 @@ export const flatten = (color: ColorSample, backdrop: ColorSample): ColorSample 
 const WHITE: ColorSample = { red: 255, green: 255, blue: 255, alpha: 1 };
 
 /**
- * The colour actually behind an element.
+ * The colour actually behind an element, or null when a layer in the way paints
+ * something no climb can reduce to one colour.
  *
  * `background-color` is `transparent` on almost every element, so reading it
  * directly answers "nothing" for the entire page. Climbing is the only way to
- * the colour a user actually sees — and white is the right floor, because that
- * is what a browser paints under an unstyled document.
+ * the colour a user actually sees — and white is the right floor for a page that
+ * paints nothing, because that is what a browser paints under an unstyled
+ * document.
+ *
+ * A `background-image` is where that floor stops being right and starts being a
+ * fabrication. An image or a gradient paints **over** its own layer's colour, so
+ * a hero with `background: linear-gradient(#111, #333)` computes
+ * `background-color: rgba(0, 0, 0, 0)`: a climb that only reads colours walks
+ * straight past it, reaches `<html>` and answers white — so white text on that
+ * hero reported `#ffffff sobre #ffffff (1:1)`, badged critical, a failure that
+ * does not exist. There is no honest number to fall back to here, only an
+ * invented one, so this answers null and lets the caller say why.
  */
-export const effectiveBackground = (element: Element, view: Window = window): ColorSample => {
+export const effectiveBackground = (element: Element, view: Window = window): ColorSample | null => {
 	let node: Element | null = element;
 	let result = WHITE;
 	const stack: ColorSample[] = [];
 
 	while (node) {
-		const parsed = parseCssColor(view.getComputedStyle(node).backgroundColor);
+		const style = view.getComputedStyle(node);
+		const image = style.backgroundImage;
+		// Tested before this layer's own colour rather than after: the image covers
+		// the colour underneath it, so an opaque `background-color` on the same
+		// element does not rescue the reading.
+		if (image && image !== 'none') return null;
+		const parsed = parseCssColor(style.backgroundColor);
 		if (parsed && parsed.alpha > 0) {
 			stack.push(parsed);
 			if (parsed.alpha >= 0.999) break;
@@ -201,21 +348,37 @@ export const effectiveBackground = (element: Element, view: Window = window): Co
 	return result;
 };
 
+/**
+ * Both colours of an element and the ratio between them — or as much of that as
+ * can be established, with a reason for whatever is missing.
+ *
+ * Nothing is invented to fill a gap. The foreground used to default to a
+ * hardcoded black whenever `parseCssColor` answered null, which on any page whose
+ * palette lives outside sRGB turned white-on-dark text into black-on-white at
+ * 21:1 — the tool asserting a perfect pass on the very element that fails.
+ */
 export const sampleColor = (element: Element, view: Window = window): ColorReading => {
 	const background = effectiveBackground(element, view);
-	const parsed = parseCssColor(view.getComputedStyle(element).color) ?? {
-		red: 0,
-		green: 0,
-		blue: 0,
-		alpha: 1,
-	};
-	const foreground = flatten(parsed, background);
-	const foregroundHex = colorToHex(foreground);
-	const backgroundHex = colorToHex(background);
+	const own = parseCssColor(view.getComputedStyle(element).color);
+	// Composited against the background where there is one, and left as declared
+	// where there is not, so a translucent text colour still reports its own alpha
+	// instead of a blend with a backdrop nobody established.
+	const foreground = own && background ? flatten(own, background) : own;
+	const foregroundHex = foreground && colorToHex(foreground);
+	const backgroundHex = background && colorToHex(background);
 
 	return {
 		foreground: foregroundHex,
 		background: backgroundHex,
-		contrast: contrastRatio(foregroundHex, backgroundHex),
+		contrast:
+			foregroundHex !== null && backgroundHex !== null
+				? contrastRatio(foregroundHex, backgroundHex)
+				: null,
+		unresolved:
+			background === null
+				? 'el fondo es una imagen o un degradado, así que no hay un color contra el que medir'
+				: own === null
+					? 'el color del texto está escrito en una notación que esta herramienta no sabe leer'
+					: null,
 	};
 };

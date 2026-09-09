@@ -119,21 +119,29 @@ export const createInspectPanel = (source: InspectSource, root: ShadowRoot) => {
 		);
 		sample.textContent = typography.sample ? `«${typography.sample}»` : '(sin texto propio)';
 
-		const passesAA = color.contrast >= WCAG_AA;
-		const passesAAA = color.contrast >= WCAG_AAA;
-		const contrastRow = element('div', 'lt-inspect-row');
-		const badge = element('span', 'lt-badge', passesAAA ? 'AAA' : passesAA ? 'AA' : 'insuficiente');
-		if (!passesAA) badge.dataset.severity = 'critical';
-		contrastRow.append(
-			element('span', 'lt-inspect-label', 'Contraste'),
-			element('span', 'lt-inspect-value', `${Math.round(color.contrast * 100) / 100}:1`),
-			badge,
-		);
+		const rows: HTMLElement[] = [];
+		if (color.foreground) rows.push(colorRow('Texto', color.foreground));
+		if (color.background) rows.push(colorRow('Fondo', color.background));
+		// A badge is a verdict, and there is nothing to be a verdict about when
+		// either side of the ratio is missing. Saying why through `lt-note` — the
+		// same channel the findings panel uses for a tool that could not judge —
+		// keeps the absence explained rather than merely blank.
+		if (color.contrast === null) {
+			rows.push(element('p', 'lt-note', `Sin contraste: ${color.unresolved}`));
+		} else {
+			const passesAA = color.contrast >= WCAG_AA;
+			const passesAAA = color.contrast >= WCAG_AAA;
+			const contrastRow = element('div', 'lt-inspect-row');
+			const badge = element('span', 'lt-badge', passesAAA ? 'AAA' : passesAA ? 'AA' : 'insuficiente');
+			if (!passesAA) badge.dataset.severity = 'critical';
+			contrastRow.append(
+				element('span', 'lt-inspect-label', 'Contraste'),
+				element('span', 'lt-inspect-value', `${Math.round(color.contrast * 100) / 100}:1`),
+				badge,
+			);
+			rows.push(contrastRow);
+		}
 
-		colorRows.replaceChildren(
-			colorRow('Texto', color.foreground),
-			colorRow('Fondo', color.background),
-			contrastRow,
-		);
+		colorRows.replaceChildren(...rows);
 	});
 };

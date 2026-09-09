@@ -320,11 +320,28 @@ describe('formatMeasurement', () => {
 	});
 
 	it('reports colour with its contrast ratio', () => {
-		const color = { foreground: '#000000', background: '#ffffff', contrast: 21 };
+		const color = { foreground: '#000000', background: '#ffffff', contrast: 21, unresolved: null };
 
 		const text = formatMeasurement({ location, box, typography: null, color, relation: null });
 
 		expect(text).toContain('color — #000000 sobre #ffffff (21:1)');
+	});
+
+	it('says a contrast is missing and why, instead of printing a ratio it does not have', () => {
+		// The gradient hero: the foreground is known, the background is not, and a
+		// `(1:1)` here is what sent an agent to fix a failure that does not exist.
+		const color = {
+			foreground: '#ffffff',
+			background: null,
+			contrast: null,
+			unresolved: 'el fondo es una imagen o un degradado',
+		};
+
+		const text = formatMeasurement({ location, box, typography: null, color, relation: null });
+
+		expect(text).toContain('color — sin contraste: el fondo es una imagen o un degradado');
+		expect(text).toContain('texto #ffffff');
+		expect(text).not.toMatch(/\(\d+(\.\d+)?:1\)/);
 	});
 });
 
