@@ -1,11 +1,12 @@
-import { pageElements } from '../engine/page-elements.js';
-import { previewElement } from '../engine/preview.js';
+import { pageElements, rendersText } from '../engine/page-elements.js';
+import { elementPath, previewElement } from '../engine/preview.js';
 import { readTokens } from '../measure/tokens.js';
 import { readStyleRules, readTypography } from '../measure/typography.js';
 import type { DiagnosticTool, Finding } from './types.js';
 
 /**
- * The first difference that is a step in a scale rather than a mistake.
+ * The first difference that is a step in a scale rather than a mistake, on a page
+ * whose root font size is the browser default.
  *
  * Exclusive, so only a 1px difference is a clash. 2px is the smallest step
  * three major systems deliberately take — Tailwind's `text-sm`/`text-base`,
@@ -14,6 +15,21 @@ import type { DiagnosticTool, Finding } from './types.js';
  * findings. What is left is the class this exists for: 15px typed for 16px.
  */
 const MAX_SIZE_CLASH = 2;
+
+/**
+ * The rem basis that threshold was calibrated against, and what it is scaled by
+ * on a page that sets another.
+ *
+ * A type scale is authored in rem while this compares computed px, so an absolute
+ * threshold means a different thing on every page. Under the
+ * `html { font-size: 62.5% }` convention Tailwind's small end computes to
+ * 7.5 / 8.75 / 10 / 11.25px, four adjacent pairs exactly 1.25px apart, and an
+ * absolute 2px called every one of them a clash — a correct scale reported as
+ * four defects. Read relatively the threshold says the same thing everywhere:
+ * a difference smaller than an eighth of the root font size is not a step
+ * anybody took. It is 2px at a 16px root and 1.25px at 10.
+ */
+const REFERENCE_ROOT = 16;
 
 /** Past this, a page has no typographic system left to speak of. */
 const MAX_FAMILIES = 3;
@@ -33,12 +49,13 @@ export interface SizeClash {
  * same clash used by ten elements each still produces one finding, not a
  * hundred, with no separate dedup step needed.
  */
-export const nearMissSizes = (sizes: number[]): SizeClash[] => {
+export const nearMissSizes = (sizes: number[], rootFontSize = REFERENCE_ROOT): SizeClash[] => {
+	const limit = (MAX_SIZE_CLASH * rootFontSize) / REFERENCE_ROOT;
 	const sorted = [...sizes].sort((a, b) => a - b);
 	const found: SizeClash[] = [];
 	for (let index = 0; index < sorted.length - 1; index += 1) {
 		const difference = sorted[index + 1] - sorted[index];
-		if (difference > 0 && difference < MAX_SIZE_CLASH) {
+		if (difference > 0 && difference < limit) {
 			found.push({ a: sorted[index], b: sorted[index + 1] });
 		}
 	}
@@ -77,6 +94,8 @@ export const createTypographyTool = ({
 	async start(emit) {
 		const scan = (): void => {
 			const index = readTokens(view.document, view);
+			const root = Number.parseFloat(view.getComputedStyle(view.document.documentElement).fontSize);
+			const rootFontSize = Number.isFinite(root) ? root : REFERENCE_ROOT;
 			// Flattened once per scan, not once per element: `readTypography` would
 			// otherwise re-walk every stylesheet for every texted element on the
 			// page, which on a real stylesheet is millions of selector matches.
@@ -86,7 +105,7 @@ export const createTypographyTool = ({
 			const families: string[] = [];
 
 			for (const element of pageElements(view.document.body, excludeHost)) {
-				if (!hasOwnText(element)) continue;
+				if (!hasOwnText(element) || !rendersText(element)) continue;
 
 				const type = readTypography(element, index, view, rules);
 				const size = Number.parseFloat(type.fontSize.value);
@@ -95,7 +114,7 @@ export const createTypographyTool = ({
 
 				if (type.fontSize.matches) {
 					findings.push({
-						id: `type:token:${previewElement(element)}`,
+						id: `type:token:${elementPath(element)}`,
 						kind: 'typography',
 						title: `font-size ${type.fontSize.value} debería ser var(${type.fontSize.matches})`,
 						detail:
@@ -111,7 +130,7 @@ export const createTypographyTool = ({
 				}
 			}
 
-			for (const clash of nearMissSizes(sizes)) {
+			for (const clash of nearMissSizes(sizes, rootFontSize)) {
 				findings.push({
 					id: `type:clash:${clash.a}:${clash.b}`,
 					kind: 'typography',

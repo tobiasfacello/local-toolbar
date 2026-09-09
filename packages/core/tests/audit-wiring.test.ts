@@ -134,6 +134,9 @@ const seedFindableContent = (): void => {
 	const paragraph = document.createElement('p');
 	paragraph.style.fontSize = '18px';
 	paragraph.textContent = 'Hardcodeado';
+	// Rendered on purpose: the typography auditor no longer measures an element
+	// that is not laid out, which in jsdom is every element that has not said so.
+	stubRect(paragraph, { left: 0, top: 40, width: 200, height: 20 });
 	document.body.append(paragraph);
 };
 

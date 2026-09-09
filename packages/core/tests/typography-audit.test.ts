@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTypographyTool, familySprawl, nearMissSizes } from '../src/diagnostics/typography-audit.js';
+import type { Finding } from '../src/diagnostics/types.js';
 
 describe('nearMissSizes', () => {
 	it('reports two sizes a pixel apart', () => {
@@ -26,6 +27,17 @@ describe('nearMissSizes', () => {
 
 	it('says nothing about the same size twice', () => {
 		expect(nearMissSizes([16, 16])).toEqual([]);
+	});
+
+	it('scales the threshold with the page\'s own rem basis', () => {
+		// `html { font-size: 62.5% }` makes 1rem 10px, so Tailwind's small end
+		// computes to 7.5 / 8.75 / 10 / 11.25 — a correct scale whose adjacent pairs
+		// are 1.25px apart. Against an absolute 2px every one of them was a clash:
+		// four findings on a page with no defect in it.
+		expect(nearMissSizes([7.5, 8.75, 10, 11.25], 10)).toEqual([]);
+		// And the clash the auditor exists for is still a clash at that root: an
+		// eighth of 10px is 1.25, so 0.6 apart is inside it.
+		expect(nearMissSizes([10, 10.6], 10)).toEqual([{ a: 10, b: 10.6 }]);
 	});
 
 	it('reports one finding when several elements repeat the same clashing pair', () => {
@@ -89,5 +101,97 @@ describe('createTypographyTool', () => {
 		const many = await scanAndCountStyleSheetReads(60);
 
 		expect(many).toBe(few);
+	});
+});
+
+const styleSheet = (css: string): void => {
+	const style = document.createElement('style');
+	style.textContent = css;
+	document.head.append(style);
+};
+
+/** jsdom computes no layout, so anything meant to read as rendered says its own size. */
+const stubRect = (element: Element, width: number, height: number): void => {
+	element.getBoundingClientRect = () => ({ left: 0, top: 0, width, height }) as DOMRect;
+};
+
+/** One typography scan of `document.body`, with the overlay host outside the tree. */
+const scan = async (): Promise<Finding[]> => {
+	const excludeHost = document.createElement('div');
+	const emitted: Finding[] = [];
+	await createTypographyTool({ excludeHost }).start((batch) => emitted.push(...batch));
+	return emitted;
+};
+
+describe('createTypographyTool — what counts as typography', () => {
+	beforeEach(() => {
+		document.head.replaceChildren();
+		document.body.replaceChildren();
+		// `*` rather than an inherited declaration, because jsdom does not inherit
+		// font-size through `getComputedStyle` — and because it gives the script and
+		// the hidden paragraph a matching size too, so each of them really would
+		// produce a finding if the walk still reached it. A literal, so `via` stays
+		// null and the token is reported as one the CSS did not use.
+		styleSheet(':root { --text-base: 16px; } * { font-size: 16px; }');
+	});
+
+	it('audits visible text and neither script source nor a hidden subtree', async () => {
+		// One page, three elements, one expected finding. Reported together because
+		// each on its own is indistinguishable from a dead auditor: jsdom lays
+		// nothing out, so "no finding" is the default answer for everything.
+		const source = document.createElement('script');
+		// Shaped like Next.js's flight payload but harmless: jsdom evaluates an
+		// appended inline script, and what is under test is the text it carries.
+		source.textContent = 'var __flight = [1, "a:I[123,[],\\"\\"]"];';
+		// Rendered on purpose: a docs page that writes `script { display: block }`
+		// shows its own source, and the text is still JavaScript.
+		stubRect(source, 400, 20);
+
+		const hidden = document.createElement('div');
+		hidden.style.display = 'none';
+		const buried = document.createElement('p');
+		buried.textContent = 'Nadie ve esto';
+		hidden.append(buried);
+
+		const visible = document.createElement('p');
+		visible.textContent = 'Texto que se ve';
+		stubRect(visible, 400, 20);
+
+		document.body.append(source, hidden, visible);
+
+		const findings = await scan();
+		const tokens = findings.filter((finding) => finding.id.startsWith('type:token:'));
+
+		expect(tokens).toHaveLength(1);
+		expect(tokens[0].element).toBe(visible);
+		expect(tokens[0].preview).not.toContain('__next_f');
+	});
+
+	it('keys a finding on the element, so identical text in two places is two findings', async () => {
+		// Header and footer nav links with the same label serialise identically, so
+		// a content-derived id collapsed them onto one row pointing at the last one.
+		const [header, footer] = ['header', 'footer'].map((tag) => {
+			const region = document.createElement(tag);
+			const link = document.createElement('a');
+			link.textContent = 'Contacto';
+			stubRect(link, 80, 20);
+			region.append(link);
+			return region;
+		});
+		document.body.append(header, footer);
+
+		const first = await scan();
+		const ids = first.filter((finding) => finding.id.startsWith('type:token:')).map((finding) => finding.id);
+
+		expect(ids).toHaveLength(2);
+		expect(new Set(ids).size).toBe(2);
+
+		// And the other half of the `Finding.id` contract: a re-scan of a page
+		// nothing changed on has to produce the same ids, or every scan doubles the
+		// list instead of updating it.
+		const second = await scan();
+		const again = second.filter((finding) => finding.id.startsWith('type:token:')).map((finding) => finding.id);
+
+		expect(again).toEqual(ids);
 	});
 });
