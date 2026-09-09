@@ -101,13 +101,31 @@ const isTyping = (target: EventTarget | null): boolean => {
  *
  * The token index is rebuilt on every call rather than cached alongside the
  * store: a dev server rewrites stylesheets constantly, and a stale index
- * would credit or blame the wrong token by the time `T` is pressed again.
+ * would credit or blame the wrong token by the time the panel reads again.
+ * Caching it (and the flattened cascade beside it, behind a `MutationObserver`)
+ * was tried and measured: 69 ms → 61 ms per reading on a 6 000-rule page, because
+ * what actually costs is `readTypography` ranking every declaration against this
+ * one element, not the walks the cache removes. Twelve per cent is not worth
+ * holding a copy of the page's CSS that a `insertRule` can silently invalidate —
+ * see `INSPECT_SETTLE_MS` for what does pay.
  */
 const inspectElement = (target: Element): InspectReading => ({
 	box: readBoxModel(target),
 	typography: readTypography(target, readTokens(document)),
 	color: sampleColor(target),
 });
+
+/**
+ * How long the pointer has to sit still before the inspect panel reads again.
+ *
+ * A reading walks the page's whole cascade for the hovered element — measured in
+ * Chromium at 61 ms on a 6 000-rule page, against 0.35 ms on the ten-rule
+ * playground — so recomputing on every hover change is what would turn moving
+ * the mouse with the panel open into a slideshow on any real dev server. The
+ * panel therefore reads the element the pointer *settles* on, which is the one
+ * being asked about; the ring itself stays live at every moment.
+ */
+const INSPECT_SETTLE_MS = 100;
 
 export interface MountOptions {
 	/** Key that toggles the overlay, combined with Alt. Defaults to "a". */
@@ -236,6 +254,11 @@ const mountUi = (options: MountOptions): (() => void) => {
 	const [panel, setPanel] = createSignal<Panel>('none');
 	const [card, setCard] = createSignal<OpenGraphCard | null>(null);
 	const [inspectReading, setInspectReading] = createSignal<InspectReading | null>(null);
+	// The pending settle (see `INSPECT_SETTLE_MS`), and whether the panel on screen
+	// has had its first reading — that one is taken straight away, since the press
+	// that opens the panel should not open an empty one.
+	let inspectTimer = 0;
+	let inspectFilled = false;
 	const [toast, setToast] = createSignal<string | null>(null);
 	let toastTimer = 0;
 	// Viewport-relative, like every rect `overlay-view.ts` already paints —
@@ -1525,10 +1548,29 @@ const mountUi = (options: MountOptions): (() => void) => {
 		// a reading still, so following is both the documented behaviour and the one
 		// that leaves the two agreeing. It also covers `onFindingSelect`, which sets
 		// the hover without going near this reading.
+		//
+		// Every reading but the first waits for the pointer to settle — see
+		// `INSPECT_SETTLE_MS` for the measurement that costs. The `isConnected` check
+		// runs again inside the timeout because the element can unmount during it,
+		// and a detached element measures as a box of zeroes.
 		createEffect(() => {
-			if (panel() !== 'inspect') return;
+			const open = panel() === 'inspect';
 			const hovered = store.hovered();
-			if (hovered?.isConnected) setInspectReading(inspectElement(hovered));
+			window.clearTimeout(inspectTimer);
+			if (!open) {
+				inspectFilled = false;
+				return;
+			}
+			if (!hovered?.isConnected) return;
+			const read = (): void => {
+				if (hovered.isConnected) setInspectReading(inspectElement(hovered));
+			};
+			if (!inspectFilled) {
+				inspectFilled = true;
+				read();
+				return;
+			}
+			inspectTimer = window.setTimeout(read, INSPECT_SETTLE_MS);
 		});
 		createInspectPanel(
 			{
@@ -1672,6 +1714,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 
 	return () => {
 		window.clearTimeout(toastTimer);
+		window.clearTimeout(inspectTimer);
 		anchorWatcher.stop();
 		transport.stop();
 		document.removeEventListener('pointermove', onPointerMove);

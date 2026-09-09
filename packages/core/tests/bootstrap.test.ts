@@ -1057,16 +1057,66 @@ describe('mountOverlay', () => {
 			writable: true,
 		});
 
+		vi.useFakeTimers();
 		press('a', { altKey: true });
 		document.dispatchEvent(new MouseEvent('pointermove', { clientX: 10, clientY: 10 }));
 		press('t');
 
+		// The press that opens the panel fills it straight away — an empty sheet for
+		// a tenth of a second reads as a broken shortcut.
 		const size = shadow.querySelector('.lt-inspect-size') as HTMLElement;
 		expect(size.textContent).toBe('300 × 48');
 
 		under = button;
 		document.dispatchEvent(new MouseEvent('pointermove', { clientX: 20, clientY: 20 }));
+		vi.advanceTimersByTime(200);
 
+		expect(size.textContent).toBe('120 × 32');
+	});
+
+	it('reads once for the element the pointer settles on, not once per element it crosses', () => {
+		// A reading walks the page's whole cascade for the hovered element — 61 ms on
+		// a 6 000-rule page in Chromium — so a reading per pointermove is what would
+		// make moving the mouse with the panel open a slideshow. `readStyleRules`
+		// reaching for `document.styleSheets` is one reading's fingerprint.
+		openShadow();
+		mount();
+		const host = document.querySelector('[data-local-toolbar]') as HTMLElement;
+		const shadow = host.shadowRoot as ShadowRoot;
+
+		const first = document.createElement('h1');
+		first.getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 48 }) as DOMRect;
+		const last = document.createElement('button');
+		last.getBoundingClientRect = () => ({ left: 0, top: 0, width: 120, height: 32 }) as DOMRect;
+		const passed = [document.createElement('p'), document.createElement('span')];
+		document.body.append(first, last, ...passed);
+
+		let under: Element = first;
+		Object.defineProperty(document, 'elementsFromPoint', {
+			value: () => [under],
+			configurable: true,
+			writable: true,
+		});
+
+		vi.useFakeTimers();
+		press('a', { altKey: true });
+		document.dispatchEvent(new MouseEvent('pointermove', { clientX: 10, clientY: 10 }));
+		press('t');
+
+		const sheets = vi.spyOn(document, 'styleSheets', 'get');
+		let x = 20;
+		for (const element of [...passed, last]) {
+			under = element;
+			x += 10;
+			document.dispatchEvent(new MouseEvent('pointermove', { clientX: x, clientY: 20 }));
+			vi.advanceTimersByTime(20); // still moving: under the settle delay
+		}
+		expect(sheets).not.toHaveBeenCalled();
+
+		vi.advanceTimersByTime(200);
+		expect(sheets).toHaveBeenCalled();
+		// And what it read is where the pointer stopped, not where it passed through.
+		const size = shadow.querySelector('.lt-inspect-size') as HTMLElement;
 		expect(size.textContent).toBe('120 × 32');
 	});
 
