@@ -964,6 +964,42 @@ describe('mountOverlay', () => {
 		expect(toast.hidden).toBe(true);
 	});
 
+	it('keeps the inspect panel on the same element as the highlight ring', () => {
+		// The reading was written only when T was pressed, while `onPointerMove` kept
+		// moving the ring and the label: hover an <h1>, press T, move to a button,
+		// and the panel still described the h1 — box model, typography, contrast —
+		// with nothing marking it as a snapshot. `F` is what holds a reading still.
+		openShadow();
+		mount();
+		const host = document.querySelector('[data-local-toolbar]') as HTMLElement;
+		const shadow = host.shadowRoot as ShadowRoot;
+
+		const heading = document.createElement('h1');
+		heading.getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 48 }) as DOMRect;
+		const button = document.createElement('button');
+		button.getBoundingClientRect = () => ({ left: 0, top: 0, width: 120, height: 32 }) as DOMRect;
+		document.body.append(heading, button);
+
+		let under: Element = heading;
+		Object.defineProperty(document, 'elementsFromPoint', {
+			value: () => [under],
+			configurable: true,
+			writable: true,
+		});
+
+		press('a', { altKey: true });
+		document.dispatchEvent(new MouseEvent('pointermove', { clientX: 10, clientY: 10 }));
+		press('t');
+
+		const size = shadow.querySelector('.lt-inspect-size') as HTMLElement;
+		expect(size.textContent).toBe('300 × 48');
+
+		under = button;
+		document.dispatchEvent(new MouseEvent('pointermove', { clientX: 20, clientY: 20 }));
+
+		expect(size.textContent).toBe('120 × 32');
+	});
+
 	it('leaves P to the page until the inspector is on', () => {
 		// The overlay is injected into every page, not only the one being
 		// inspected. A bare `p` above the `store.active()` gate opened the

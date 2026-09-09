@@ -930,6 +930,12 @@ const mountUi = (options: MountOptions): (() => void) => {
 		 * Toggles exactly like `O` does for open-graph: a second press is the
 		 * obvious way to close it, and a shortcut that only opens is a papercut
 		 * hit on every single use.
+		 *
+		 * Opens the panel; it does not fill it. The reading is written by the effect
+		 * that keeps it on whatever is hovered (see `createRoot` below), so opening
+		 * and moving the pointer go through one path instead of two that can
+		 * disagree — and so `readTokens` runs once per hover rather than twice on
+		 * the press that opens the panel.
 		 */
 		toggleInspect: (): void => {
 			if (panel() === 'inspect') {
@@ -938,9 +944,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 			}
 			// Nothing to inspect without a target — silently does nothing rather
 			// than opening a panel with no numbers in it.
-			const hovered = store.hovered();
-			if (!hovered) return;
-			setInspectReading(inspectElement(hovered));
+			if (!store.hovered()) return;
 			setPanel('inspect');
 		},
 		toggleMeasure: (): void => {
@@ -1468,6 +1472,23 @@ const mountUi = (options: MountOptions): (() => void) => {
 			},
 			shadow,
 		);
+		// Before `createInspectPanel`, so on the press that opens the panel this
+		// effect has already written the reading the panel's own effect renders.
+		//
+		// The panel follows the hover because the ring does. The reading used to be
+		// written only by `T` while `onPointerMove` kept moving the highlight and
+		// the label: hover an `<h1>`, press T, move to a button, and the ring named
+		// the button while the panel still showed the h1's box model, typography and
+		// contrast — with nothing on screen saying it was a snapshot. `README.md`
+		// documents T as the element "en hover", and `F` already exists for holding
+		// a reading still, so following is both the documented behaviour and the one
+		// that leaves the two agreeing. It also covers `onFindingSelect`, which sets
+		// the hover without going near this reading.
+		createEffect(() => {
+			if (panel() !== 'inspect') return;
+			const hovered = store.hovered();
+			if (hovered?.isConnected) setInspectReading(inspectElement(hovered));
+		});
 		createInspectPanel(
 			{
 				panel,
