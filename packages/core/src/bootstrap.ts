@@ -702,6 +702,16 @@ const mountUi = (options: MountOptions): (() => void) => {
 	 *
 	 * Resolution is what makes the result worth more than what axe alone
 	 * produces: axe reports the markup, we report where it was written.
+	 *
+	 * Each kind is cleared immediately before its tool runs, the way
+	 * `inspectOpenGraph` already does. `merge` unions by id and never removes, and
+	 * it bails early on an empty batch, so without this a finding the agent had
+	 * just fixed survived every later scan — with an HMR patch keeping the store
+	 * alive, a five-finding page whose three worst were fixed still reported five,
+	 * and the three fixed ones still carried a `file:line` resolved against an
+	 * element that is no longer in the document. Cleared per kind and not once up
+	 * front, so a tool that throws (axe, over a slow CDN) does not take the other
+	 * two tools' results with it.
 	 */
 	const runAudit = async (): Promise<Finding[]> => {
 		try {
@@ -709,6 +719,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 			// failed once and now succeeds must not keep telling the panel it
 			// "never ran" for the rest of the session.
 			findings.clearUnavailable('a11y');
+			findings.clearKind('a11y');
 			await a11y.start((batch) => findings.merge(batch));
 		} catch (error) {
 			// Axe failing to load says nothing about layout or typography, which
@@ -720,9 +731,13 @@ const mountUi = (options: MountOptions): (() => void) => {
 		}
 		// Same reason as the a11y clear above: the note the layout tool leaves
 		// describes this page as it is now, and a page whose CSS changed between
-		// scans must not keep the previous one.
+		// scans must not keep the previous one. Typography was missing from this
+		// list altogether.
 		findings.clearUnavailable('layout');
+		findings.clearUnavailable('typography');
+		findings.clearKind('layout');
 		await layout.start((batch) => findings.merge(batch));
+		findings.clearKind('typography');
 		await typography.start((batch) => findings.merge(batch));
 		// resolveContext, not the hover resolver: a batch has no stale entries to
 		// discard, and the hover resolver's generation counter would cancel every

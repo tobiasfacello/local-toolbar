@@ -300,10 +300,29 @@ const auditCache = new WeakMap();
 
 const cacheFindings = (store, origin, findings) => {
 	if (!auditCache.has(store)) auditCache.set(store, new Map());
-	auditCache.get(store).set(origin, findings);
+	auditCache.get(store).set(origin, { findings, stale: false });
+};
+
+/**
+ * Marks what the cache holds as no longer describing the page.
+ *
+ * A `run_audit` that overran `ANSWER_TIMEOUT_MS` used to leave the previous run's
+ * findings untouched, and `list_findings` then served them under a description
+ * promising the most recent run — pre-edit findings handed back as current, which
+ * is worse than an empty cache. They are still the best information there is, so
+ * they stay; what changes is that the answer says so.
+ */
+const markStale = (store, origin) => {
+	const entry = auditCache.get(store)?.get(origin);
+	if (entry) entry.stale = true;
 };
 
 const cachedFindings = (store, origin) => auditCache.get(store)?.get(origin);
+
+const staleMessage = (origin) =>
+	`Ojo: el último run_audit para ${origin} no llegó a terminar, así que esto es lo ` +
+	'que encontró la corrida anterior y puede no reflejar la página como está ahora. ' +
+	'Corré run_audit de nuevo.';
 
 export const callTool = async (store, name, args = {}, queue) => {
 	switch (name) {
@@ -366,13 +385,21 @@ export const callTool = async (store, name, args = {}, queue) => {
 			if (cached === undefined) {
 				return text(`Todavía no se corrió un run_audit para ${args.origin}. Corré run_audit primero.`);
 			}
-			const findings = args.kind ? cached.filter((finding) => finding.kind === args.kind) : cached;
-			return text(renderFindings(findings));
+			const findings = args.kind
+				? cached.findings.filter((finding) => finding.kind === args.kind)
+				: cached.findings;
+			const rendered = renderFindings(findings);
+			return text(cached.stale ? `${staleMessage(args.origin)}\n${rendered}` : rendered);
 		}
 		case 'run_audit': {
 			if (typeof args.origin !== 'string' || !args.origin) return text(missingOrigin());
 			const result = await askBrowser(queue, args.origin, 'audit', {});
-			if (result.error) return text(result.error);
+			if (result.error) {
+				// Nothing completed, so whatever the cache holds is from before whatever
+				// the agent has done since. See `markStale`.
+				markStale(store, args.origin);
+				return text(result.error);
+			}
 			const findings = result.findings ?? [];
 			cacheFindings(store, args.origin, findings);
 			return text(renderFindings(findings));

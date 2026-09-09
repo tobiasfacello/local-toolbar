@@ -1069,6 +1069,26 @@ describe('the measurement tools', () => {
 		expect(result.content[0].text).toContain('image-alt');
 	});
 
+	it('says the cache is stale when a later run_audit never completed', async () => {
+		// The compounding half of "fixed findings are reported forever": a scan that
+		// overran `ANSWER_TIMEOUT_MS` left the previous run's findings cached, and
+		// `list_findings` served them under a description promising the most recent
+		// run — pre-edit findings handed to the agent as current.
+		const store = createStore(path);
+		await callTool(store, 'run_audit', { origin: 'http://localhost:5173' }, fakeQueue({ findings: [finding()] }));
+
+		// A browser that claimed the request and never answered.
+		const timedOut = { enqueue: () => ({ id: '2' }), await: async () => ({ timedOut: true }) };
+		await callTool(store, 'run_audit', { origin: 'http://localhost:5173' }, timedOut);
+
+		const result = await callTool(store, 'list_findings', { origin: 'http://localhost:5173' });
+
+		// Still the best information there is, so it is still served — with the
+		// caveat that makes it usable rather than misleading.
+		expect(result.content[0].text).toContain('image-alt');
+		expect(result.content[0].text).toContain('no llegó a terminar');
+	});
+
 	it('says an audit has not run yet rather than reporting a clean page', async () => {
 		const store = createStore(path);
 

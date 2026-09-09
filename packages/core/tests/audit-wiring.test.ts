@@ -214,6 +214,57 @@ describe('running the audit when axe is unavailable', () => {
 	});
 });
 
+describe('running the audit twice', () => {
+	it('drops the findings the second run no longer reports', async () => {
+		// An agent audits, fixes some of what it found, and audits again. Vite's HMR
+		// patches the module without a full reload, so the store survives — and
+		// `merge` unions by id and never removes, so the fixed findings came back
+		// under a description promising the most recent run, each still carrying a
+		// `file:line` resolved against an element that is no longer in the document.
+		openShadow();
+		seedFindableContent();
+		mount();
+
+		runCommand('Audit');
+		await flush();
+		expect(findingsSheet()?.querySelectorAll('.lt-issue')).toHaveLength(3);
+
+		// The fix: the paragraph now reaches its size through the token, and one of
+		// the two thumbnails is on the scale.
+		const paragraph = document.querySelector('p') as HTMLElement;
+		paragraph.style.fontSize = 'var(--text-lg)';
+		(document.querySelectorAll('.thumb')[1] as HTMLElement).style.paddingTop = '24px';
+
+		runCommand('Audit');
+		await flush();
+
+		expect(findingsSheet()?.querySelectorAll('.lt-issue')).toHaveLength(1);
+	});
+
+	it('clears the list when the second run finds nothing at all', async () => {
+		// `merge` bails on an empty batch, so a page whose every finding was fixed
+		// kept reporting all of them — the worst version of the same defect, since
+		// there is then nothing on the page for any of them to be about.
+		openShadow();
+		seedFindableContent();
+		mount();
+
+		runCommand('Audit');
+		await flush();
+		expect(findingsSheet()?.querySelectorAll('.lt-issue')).toHaveLength(3);
+
+		// The seeded content only — `document.body.replaceChildren()` would take the
+		// overlay host with it.
+		for (const thumb of document.querySelectorAll('.thumb')) thumb.remove();
+		document.querySelector('p')?.remove();
+
+		runCommand('Audit');
+		await flush();
+
+		expect(findingsSheet()?.querySelectorAll('.lt-issue') ?? []).toHaveLength(0);
+	});
+});
+
 describe('seeing the audit findings, not just the badge', () => {
 	it('opens a panel with the findings once the audit finishes', async () => {
 		openShadow();
