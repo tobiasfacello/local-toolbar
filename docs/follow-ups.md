@@ -156,6 +156,40 @@ gaps remain, both denial-of-service rather than disclosure:
 
 ---
 
+## The overlay
+
+### A typography reading costs O(rules) per element
+
+`readTypography` ranks every declaration of every property against the element it
+is reading, so one reading walks the page's whole cascade. Measured in Chromium:
+**61 ms per reading on a 6 000-rule page**, against 0.35 ms on the playground's
+ten rules — and the panel's other two instruments together are under a
+millisecond, so this is the whole cost.
+
+It only became visible when the inspect panel started following the hover: a
+burst of forty hover changes cost 2 774 ms. `INSPECT_SETTLE_MS` bounds it by
+reading once the pointer stops (the same burst now costs 3 ms), which is a
+schedule, not a fix — a single reading still costs 61 ms on that page, and any
+future caller that reads many elements pays it per element.
+
+Caching the two whole-document walks (`readTokens` and `readStyleRules`) behind a
+`MutationObserver` was tried and measured: 69 ms → 61 ms. It does not pay, and it
+buys a copy of the page's CSS that a runtime `insertRule` invalidates
+unobserved. The remaining 61 ms is `varReferences` calling `element.matches()`
+once per rule; making *that* cheap — indexing rules by selector, or asking the
+cascade a different question — is the real item, and it is not a threshold change.
+
+### A guide with nothing along it copies nothing, silently
+
+`copyGuide` returns `'manual'` for an empty report and `buildGuideReport`
+discards the outcome, so "Copiar la guía" on a guide no element aligns with does
+nothing at all: no clipboard write, no toast. Found in the browser at x=400 on
+the playground, where the proximity test correctly reports zero (span containment
+used to report 43). The right answer is probably a toast saying the guide is
+alone rather than a report nobody asked for, but it is a decision, not a fix.
+
+---
+
 ## Tests and tooling
 
 - `toRect` is duplicated **four** times across the codebase, not two.
