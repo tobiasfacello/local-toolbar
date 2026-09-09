@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { drawGuides, nearestGuide } from '../src/ui/guides-view.js';
+import { BAND_PX } from '../src/ui/rulers-view.js';
 import type { Guide } from '../src/measure/guides.js';
 
 const context = () => ({
@@ -88,6 +89,28 @@ describe('drawGuides', () => {
 		const labels = ctx.fillText.mock.calls.map((call) => call[0]);
 		expect(labels).toContain('240px');
 		expect(labels).toContain('80px');
+	});
+
+	it('keeps a chip clear of the ruler band on both axes', () => {
+		// Arithmetic, not opinion: both canvases share a z-index and the rulers view
+		// is appended after the guides view, so anything of the chip inside the band
+		// is under 75% black. A 16px chip centred at y=16 spanned 8→24 against a band
+		// filling 0→20 — the whole number hidden.
+		const ctx = context();
+
+		drawGuides(ctx as unknown as CanvasRenderingContext2D, [vertical, horizontal], new Set(), {
+			width: 400,
+			height: 300,
+		});
+
+		// fillRect(x, y, width, height) — one chip per guide, in guide order. The
+		// label sits at the chip's centre, so a chip whose leading edge clears the
+		// band puts the number in the clear too.
+		const [verticalChip, horizontalChip] = ctx.fillRect.mock.calls as Array<
+			[number, number, number, number]
+		>;
+		expect(verticalChip[1]).toBeGreaterThanOrEqual(BAND_PX);
+		expect(horizontalChip[0]).toBeGreaterThanOrEqual(BAND_PX);
 	});
 
 	it('draws nothing for an empty guide list', () => {

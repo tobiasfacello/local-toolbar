@@ -20,8 +20,14 @@ const FONT_SIZE_PX = 9;
  *
  * Wide enough to hold a three-digit label without it spilling onto the page
  * content the band is meant to sit in front of.
+ *
+ * Exported because `guides-view.ts` has to keep a guide's chip clear of it: both
+ * canvases share a z-index and the rulers view is appended last (deliberately,
+ * so a guide line does not cut the band), so anything the chip has in common with
+ * this number it must derive from it rather than restate — a hardcoded 16 is how
+ * the chip ended up painted over.
  */
-const BAND_PX = 20;
+export const BAND_PX = 20;
 
 /**
  * A near-opaque strip behind the ticks and numbers, not a thin tint.

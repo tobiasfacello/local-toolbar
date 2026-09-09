@@ -2,6 +2,7 @@ import { HALO_DARK, scale, SELECTION } from '@local-toolbar/tokens';
 import { createEffect, type Accessor } from 'solid-js';
 import type { Guide } from '../measure/guides.js';
 import { createCanvasLayer } from './canvas-layer.js';
+import { BAND_PX } from './rulers-view.js';
 
 /**
  * Half of mesurer's `GUIDE_HITBOX_SIZE` (14): the distance within which a
@@ -42,8 +43,17 @@ const FONT_SIZE_PX = 10;
 const CHIP_PAD_X = 4;
 const CHIP_PAD_Y = 3;
 const CHIP_HEIGHT = FONT_SIZE_PX + CHIP_PAD_Y * 2;
-/** Keeps the label off the very corner the ruler's own numbers will occupy in Task 16. */
-const CHIP_OFFSET = 16;
+/**
+ * Clear air between the chip and the ruler band it must not sit under.
+ *
+ * The offset itself is derived from `BAND_PX` rather than written down again:
+ * `CHIP_OFFSET` used to be a hardcoded 16, set before the band existed and never
+ * re-checked against it, so a 16px-tall chip centred at y=16 spanned 8→24 while
+ * the band filled 0→20 at 75% black — twelve of the chip's sixteen pixels, the
+ * whole number among them, painted over. The two numbers are coupled; only one of
+ * them gets to be a literal.
+ */
+const CHIP_GAP = 2;
 
 export interface GuideViewport {
 	width: number;
@@ -84,14 +94,21 @@ export const drawGuides = (
 		ctx.restore();
 
 		const label = `${Math.round(guide.position)}px`;
-		const chipX = vertical ? guide.position : CHIP_OFFSET;
-		const chipY = vertical ? CHIP_OFFSET : guide.position;
 
 		ctx.save();
 		ctx.font = `600 ${FONT_SIZE_PX}px ${scale.fontFamily.mono}`;
 		ctx.textAlign = 'center';
 		ctx.textBaseline = 'middle';
 		const chipWidth = ctx.measureText(label).width + CHIP_PAD_X * 2;
+
+		// Measured before it is placed, because the offset that clears the band
+		// depends on the chip's own half-extent along the axis it is offset on —
+		// and a horizontal guide's chip is centred on its *width*, which is only
+		// known after `measureText`. One shared constant for both would have to be
+		// the larger of the two, pushing the vertical chip further down the page
+		// than it needs to go.
+		const chipX = vertical ? guide.position : BAND_PX + chipWidth / 2 + CHIP_GAP;
+		const chipY = vertical ? BAND_PX + CHIP_HEIGHT / 2 + CHIP_GAP : guide.position;
 
 		ctx.fillStyle = SELECTION;
 		ctx.fillRect(chipX - chipWidth / 2, chipY - CHIP_HEIGHT / 2, chipWidth, CHIP_HEIGHT);
