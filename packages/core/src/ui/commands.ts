@@ -284,8 +284,13 @@ export const createCommands = (deps: CommandDeps): Command[] => [
 		shortcut: 'P',
 		quick: false,
 		// Purely a browser-capability gate, not `inspectorActive` like its
-		// siblings above: the native picker takes over the whole screen and has
-		// no use for the inspector's own hover tracking.
+		// siblings above — even though the `P` key itself now sits below the
+		// inspector gate in `bootstrap.ts`. The two are not the same hazard: a
+		// bare letter can fire on a page nobody was inspecting, while a palette
+		// row is a deliberate invocation, and a pick with no hover still copies
+		// its hex (it only loses the contrast line the hovered background adds).
+		// 'a11y' below draws the same distinction — `A` needs the inspector, its
+		// row does not.
 		enabled: deps.colorPickerAvailable,
 		disabledReason: 'No disponible en este navegador',
 		run: deps.pickColor,

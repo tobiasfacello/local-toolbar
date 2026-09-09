@@ -1111,14 +1111,6 @@ const mountUi = (options: MountOptions): (() => void) => {
 				else void inspectOpenGraph();
 				return;
 			}
-			// Same tier as O: a screen-sampled pixel has nothing to do with the
-			// inspector's hover tracking, and the native picker takes over the
-			// whole browser regardless of what else is on here.
-			if (event.key === 'p' || event.key === 'P') {
-				event.preventDefault();
-				void pickColorAction();
-				return;
-			}
 		}
 
 		// Escape unwinds the comment flow one level at a time before anything else
@@ -1183,6 +1175,17 @@ const mountUi = (options: MountOptions): (() => void) => {
 		// or as the palette's own row navigation, and letting the inspector claim
 		// them first swallowed the keystroke before either place saw it.
 		if (!store.active() || typing(event)) return;
+		// Every binding below is a bare key, so a held modifier means the
+		// combination belongs to the browser or to the host app. Without this the
+		// switch read ⌘R as `r` and toggled the rulers instead of reloading the dev
+		// server, and ⌘S armed a region capture instead of saving — eight keys
+		// including the two a developer presses most. Same three-modifier test the
+		// `?`/`O` block above already applies, so the rule is uniform rather than
+		// nearly uniform. The one thing it costs is walking the tree with the
+		// arrows while Alt is held to keep a comparison live; the comparison is
+		// taken from whatever is hovered when Alt goes down, so navigating first
+		// and holding Alt afterwards reaches the same place.
+		if (event.metaKey || event.ctrlKey || event.altKey) return;
 
 		switch (event.key) {
 			case 'Escape': {
@@ -1247,6 +1250,19 @@ const mountUi = (options: MountOptions): (() => void) => {
 			case 'S': {
 				event.preventDefault();
 				actions.toggleCaptureRegion();
+				return;
+			}
+			case 'p':
+			case 'P': {
+				// Down here rather than beside `O` above the gate: the native picker
+				// takes over the whole browser, so a bare `p` on a page whose
+				// inspector was never turned on opened a full-screen EyeDropper with
+				// nothing on screen to explain where it came from — and the overlay is
+				// injected into every page, not only the one being inspected. `O` can
+				// stay up there because what it opens is a panel of ours, which is its
+				// own explanation.
+				event.preventDefault();
+				void pickColorAction();
 				return;
 			}
 			case 'Backspace': {

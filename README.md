@@ -89,8 +89,12 @@ motor (`packages/core/src/measure/`), pero cada uno mira algo distinto:
 | `P` | Selector de color | Muestrea un píxel de pantalla con el `EyeDropper` nativo — sin polyfill, porque nada fuera del navegador ve lo que compone. Firefox y Safari se quedan sin él |
 | `S` | Captura de región | Recorta una zona arbitraria con `captureVisibleTab`, igual que el screenshot de un comentario — sólo la extensión puede |
 
-Todos menos `P` necesitan el inspector encendido (`Alt+A`): sin hover no hay
-nada que medir.
+Todos necesitan el inspector encendido (`Alt+A`): sin hover no hay nada que
+medir. `P` también, aunque muestree la pantalla y no un elemento — la tecla es
+una letra sola y el overlay se inyecta en todas las páginas, así que un `p`
+suelto abría el selector a pantalla completa en una página que nadie estaba
+inspeccionando. Desde el command palette sigue disponible sin el inspector: ahí
+la invocación es explícita.
 
 El x-ray tiene una consecuencia que conviene saber de antemano: dibuja sobre su
 propio canvas, no inyecta un `<style>` en la página, así que sus contornos no

@@ -857,13 +857,48 @@ describe('mountOverlay', () => {
 		expect(toast.hidden).toBe(true);
 	});
 
-	it('claims P regardless of whether the inspector is on', () => {
-		// Unlike S, a screen-sampled pixel has nothing to do with hover
-		// tracking — the native picker works standalone.
+	it('leaves P to the page until the inspector is on', () => {
+		// The overlay is injected into every page, not only the one being
+		// inspected. A bare `p` above the `store.active()` gate opened the
+		// browser's full-screen EyeDropper on a page whose inspector was never
+		// turned on — and preventDefaulted the key, so a host app with its own
+		// single-letter shortcuts lost `p` with nothing on screen to explain it.
 		mount();
-		const p = new KeyboardEvent('keydown', { key: 'p', cancelable: true });
-		document.dispatchEvent(p);
-		expect(p.defaultPrevented).toBe(true);
+		const off = new KeyboardEvent('keydown', { key: 'p', cancelable: true });
+		document.dispatchEvent(off);
+		expect(off.defaultPrevented).toBe(false);
+
+		press('a', { altKey: true });
+		const on = new KeyboardEvent('keydown', { key: 'p', cancelable: true });
+		document.dispatchEvent(on);
+		expect(on.defaultPrevented).toBe(true);
+	});
+
+	it('leaves every ⌘ and Ctrl combination the switch spells as a bare letter to the browser', () => {
+		// The gate above the switch checked `store.active()` and `typing()` and no
+		// modifier, so with the inspector on — the normal working state — ⌘R fell
+		// into `case 'r'`, called preventDefault() and toggled the rulers: the dev
+		// server never reloaded. ⌘S blocked Save and armed a region capture, and
+		// six more keys behaved the same way.
+		mount();
+		press('a', { altKey: true });
+
+		for (const modifiers of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }]) {
+			for (const key of ['r', 's', 'm', 'g', 'x', 't', 'a', 'f', 'p']) {
+				// Alt+A is the overlay's own toggle, handled above the switch and
+				// deliberately claimed — the only combination in this sweep that is ours.
+				if (modifiers.altKey && key === 'a') continue;
+				const event = new KeyboardEvent('keydown', { key, cancelable: true, ...modifiers });
+				document.dispatchEvent(event);
+				expect(event.defaultPrevented, `${JSON.stringify(modifiers)}+${key}`).toBe(false);
+			}
+		}
+
+		// And the state those keys own is untouched: nothing armed a capture the
+		// way a leaked ⌘S did, which the very next pointerdown would claim.
+		const down = pointer('pointerdown', 10, 10);
+		document.dispatchEvent(down);
+		expect(down.defaultPrevented).toBe(false);
 	});
 
 	it('yields P to typing, like the other bare-letter shortcuts', () => {
@@ -888,6 +923,7 @@ describe('mountOverlay', () => {
 		vi.stubGlobal('navigator', { clipboard: { writeText } });
 
 		mount();
+		press('a', { altKey: true }); // the switch that owns 'p' is gated on this
 		press('p');
 		await new Promise((resolve) => setTimeout(resolve, 0));
 
