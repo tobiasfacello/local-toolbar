@@ -325,13 +325,32 @@ const mountUi = (options: MountOptions): (() => void) => {
 		return { elements, rects };
 	};
 
+	// The rects a snap can land on, or null for "walk again". Null-as-dirty rather
+	// than a flag beside a kept value, since there is nothing worth keeping once
+	// the answer is stale — otherwise the same lazy shape as `xrayCache` below:
+	// something cheap marks it dirty, the re-walk happens on the next read.
+	let snapRects: Rect[] | null = null;
+
+	const invalidateSnapRects = (): void => {
+		snapRects = null;
+	};
+
 	/**
-	 * Every element's rect on the page, gathered once per gesture rather than
-	 * on every `pointermove` — `snapPosition` is cheap, walking the whole DOM
-	 * to feed it is not, and a guide only needs to know what is nearby at the
-	 * moment it starts moving.
+	 * Every element's rect on the page, walked once and reused until the page
+	 * moves under it.
+	 *
+	 * What the previous comment here claimed — "gathered once per gesture rather
+	 * than on every pointermove" — and what the code did not do: this is called
+	 * from `onGuidePointerMove`, so dragging a guide walked the whole DOM and read
+	 * a rect per element on every single move. `snapPosition` is cheap; feeding it
+	 * is not.
+	 *
+	 * Invalidated by the observer in `createRoot` below, and by `scroll` and
+	 * `resize` next to it: these are viewport rects, so a page scrolling between
+	 * two placements moves every candidate without mutating anything, and a guide
+	 * that snapped to a stale one would assert an alignment that is not there.
 	 */
-	const guideCandidates = (): Rect[] => visibleElements().rects;
+	const guideCandidates = (): Rect[] => (snapRects ??= visibleElements().rects);
 
 	const onGuidePointerDown = guard((event: PointerEvent) => {
 		if (!store.guiding() || event.composedPath().includes(host)) return;
@@ -598,28 +617,50 @@ const mountUi = (options: MountOptions): (() => void) => {
 	// would only trade one behaviorally-equivalent scope for another anyway.
 	const xrayElements = (): Element[] => pageElements(document, host);
 
-	/**
-	 * Re-walks the tree into `xrayCache`, in document order, capped at
-	 * `XRAY_ELEMENT_CAP`.
-	 *
-	 * A capped run announces itself through the same toast every other mode
-	 * change in this file uses — silently drawing a subset would make x-ray
-	 * lie about the page's structure exactly when the page is complex enough
-	 * that the truth mattered most.
-	 */
+	// What the last walk found, and whether the toast has already said the page is
+	// over the cap. Separate from the walk because the walk can happen inside the
+	// rAF paint and the announcement must not — see `announceXrayCap`.
+	let xrayTotal = 0;
+	let xrayAnnounced = false;
+
+	/** Re-walks the tree into `xrayCache`, in document order, capped at `XRAY_ELEMENT_CAP`. */
 	const refreshXrayCache = (): void => {
 		const found = xrayElements();
 		xrayDirty = false;
-		if (found.length > XRAY_ELEMENT_CAP) {
-			xrayCache = found.slice(0, XRAY_ELEMENT_CAP);
-			announce(`X-ray: mostrando ${XRAY_ELEMENT_CAP} de ${found.length} elementos`);
-		} else {
-			xrayCache = found;
+		xrayTotal = found.length;
+		xrayCache = found.length > XRAY_ELEMENT_CAP ? found.slice(0, XRAY_ELEMENT_CAP) : found;
+	};
+
+	/**
+	 * Says x-ray is showing a subset — through the same toast every other mode
+	 * change here uses, because silently drawing a subset would make x-ray lie
+	 * about the page's structure exactly when the page is complex enough that the
+	 * truth matters most.
+	 *
+	 * Not called from `refreshXrayCache` any more: that runs from `xrayRects`,
+	 * inside the rAF paint, every time the observer has flagged the tree dirty. A
+	 * toast written from there writes a signal mid-frame and re-arms its own 4s
+	 * timer on every HMR batch, so on a page that keeps remounting the message
+	 * could never expire. `xrayAnnounced` is the other half: said once for as long
+	 * as the page stays over the cap, rather than once per walk. The count in the
+	 * message is therefore the count when it was said, which is what a toast is.
+	 */
+	const announceXrayCap = (): void => {
+		if (xrayTotal <= XRAY_ELEMENT_CAP) {
+			xrayAnnounced = false;
+			return;
 		}
+		if (xrayAnnounced) return;
+		xrayAnnounced = true;
+		announce(`X-ray: mostrando ${XRAY_ELEMENT_CAP} de ${xrayTotal} elementos`);
 	};
 
 	const xrayRects = (): Rect[] => {
-		if (xrayDirty) refreshXrayCache();
+		if (xrayDirty) {
+			refreshXrayCache();
+			// A microtask, so the toast lands after this frame instead of inside it.
+			queueMicrotask(announceXrayCap);
+		}
 		return xrayCache
 			.filter((element) => element.isConnected)
 			.map((element) => element.getBoundingClientRect())
@@ -1550,6 +1591,28 @@ const mountUi = (options: MountOptions): (() => void) => {
 			if (settings.hidden() || !settings.available()) host.setAttribute('data-lt-hidden', '');
 			else host.removeAttribute('data-lt-hidden');
 		});
+		// Keeps the snap candidates fresh, and only while guiding is on: nothing
+		// else reads them, so there is nothing to watch for outside that mode. Same
+		// shape as the x-ray observer below — the callback only invalidates, the
+		// re-walk happens on the next read — rather than a third convention. The two
+		// window listeners join it because a rect is viewport-relative: scrolling or
+		// resizing moves every candidate without mutating a thing.
+		createEffect(() => {
+			if (!store.guiding()) {
+				invalidateSnapRects();
+				return;
+			}
+			const observer = new MutationObserver(invalidateSnapRects);
+			observer.observe(document, { childList: true, subtree: true, attributes: true });
+			window.addEventListener('scroll', invalidateSnapRects, { passive: true });
+			window.addEventListener('resize', invalidateSnapRects);
+			onCleanup(() => {
+				observer.disconnect();
+				window.removeEventListener('scroll', invalidateSnapRects);
+				window.removeEventListener('resize', invalidateSnapRects);
+				invalidateSnapRects();
+			});
+		});
 		// The one place `xrayCache` is (re)built from a real walk, and the only
 		// place the mutation observer that keeps it fresh gets created. Runs once
 		// per flip of `store.xray()` — never on a hover or scroll — so every way
@@ -1560,9 +1623,15 @@ const mountUi = (options: MountOptions): (() => void) => {
 			if (!store.xray()) {
 				xrayCache = [];
 				xrayDirty = false;
+				xrayTotal = 0;
+				xrayAnnounced = false;
 				return;
 			}
 			refreshXrayCache();
+			// Straight through, not via a microtask like the dirty re-walk in
+			// `xrayRects`: this is a keystroke, not a paint, and the toast belongs to
+			// the press that turned x-ray on.
+			announceXrayCap();
 			// A dev server's HMR remounts components constantly — without this,
 			// the cache only ever shrinks (`.isConnected` filters out what's
 			// gone) and never sees what got added, so x-ray quietly goes stale

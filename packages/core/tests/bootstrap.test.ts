@@ -492,6 +492,47 @@ describe('mountOverlay', () => {
 		expect(Number(match?.[2])).toBeGreaterThan(5000);
 	});
 
+	it('lets the x-ray cap toast expire while the page keeps mutating', async () => {
+		// `announce` used to be called from inside `refreshXrayCache`, which
+		// `xrayRects` runs during the rAF paint whenever the observer flagged the
+		// tree dirty. Every HMR batch therefore re-armed the toast's own 4s timer,
+		// so on a page that keeps remounting the message could never expire — and
+		// the toast is not a status bar, it is a notice.
+		vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+			cb(0);
+			return 0;
+		});
+		vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+			fakeCanvasContext() as unknown as CanvasRenderingContext2D,
+		);
+		openShadow();
+		mount();
+		const host = document.querySelector('[data-local-toolbar]') as HTMLElement;
+		const shadow = host.shadowRoot as ShadowRoot;
+
+		const fragment = document.createDocumentFragment();
+		for (let i = 0; i < 5100; i += 1) fragment.append(document.createElement('div'));
+		document.body.append(fragment);
+
+		vi.useFakeTimers();
+		press('a', { altKey: true });
+		press('x');
+
+		const toast = shadow.querySelector('.lt-toast') as HTMLElement;
+		expect(toast.hidden).toBe(false);
+
+		vi.advanceTimersByTime(3000);
+		// A mutation, then the paint that re-walks for it — the HMR shape, at the
+		// moment the toast is 1s from expiring.
+		document.body.append(document.createElement('div'));
+		await vi.advanceTimersByTimeAsync(0);
+		window.dispatchEvent(new Event('scroll'));
+		await Promise.resolve();
+
+		vi.advanceTimersByTime(1500);
+		expect(toast.hidden).toBe(true);
+	});
+
 	it('toggles rulers with R while the inspector is on — and only rulers, not x-ray or anything the pill reflects', () => {
 		openShadow();
 		mount();
@@ -650,6 +691,35 @@ describe('mountOverlay', () => {
 		// would otherwise have to hand-compute.
 		expect(writeText).toHaveBeenCalledWith(expect.stringContaining('guide vertical @ 400px'));
 		expect(writeText).toHaveBeenCalledWith(expect.stringContaining('1 elemento alinea'));
+	});
+
+	it('walks the DOM once for a whole guide drag, not once per pointermove', async () => {
+		// `guideCandidates` is called from `onGuidePointerMove`, so a drag read a
+		// rect per element on the whole page on every move — found independently by
+		// five review angles, and the one piece of per-frame work here that scales
+		// with the page rather than with the overlay.
+		mount();
+		press('a', { altKey: true });
+		press('g');
+
+		// Placing the first guide is what fills the cache (it snaps too).
+		document.dispatchEvent(pointer('pointerdown', 240, 100));
+		document.dispatchEvent(pointer('pointerup', 240, 100));
+
+		const walk = vi.spyOn(document.body, 'querySelectorAll');
+		document.dispatchEvent(pointer('pointerdown', 240, 100));
+		for (const x of [250, 260, 270, 280]) {
+			document.dispatchEvent(pointer('pointermove', x, 100));
+		}
+		expect(walk).not.toHaveBeenCalled();
+
+		// Cached, not frozen: the observer invalidates on a mutation, so the next
+		// move re-walks rather than snapping a guide to rects the page no longer has.
+		document.body.append(document.createElement('div'));
+		await Promise.resolve();
+		await Promise.resolve();
+		document.dispatchEvent(pointer('pointermove', 290, 100));
+		expect(walk).toHaveBeenCalled();
 	});
 
 	it('does not let the click that places a guide reach the page', () => {
