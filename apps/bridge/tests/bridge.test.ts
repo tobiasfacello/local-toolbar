@@ -517,8 +517,10 @@ describe('what a browser says came from another site', () => {
 		// npm path fetches 127.0.0.1:7331 from a page on localhost:5173, which
 		// Chrome labels **cross-site** — localhost and 127.0.0.1 are different
 		// sites — so its loopback Origin is what separates the developer's own dev
-		// server from an attacker's page. No header at all is a non-browser
-		// client, which CORS never protected against in the first place.
+		// server from an attacker's page. A page and a daemon on the same host are
+		// labelled `same-site` instead, and still carry that Origin: every
+		// cross-origin fetch does. No header at all is a non-browser client, which
+		// CORS never protected against in the first place.
 		await serving(async (port) => {
 			const claim = (headers: Record<string, string>) =>
 				fetch(`http://${HOST}:${port}/requests?origin=${encodeURIComponent('http://localhost:5173')}`, {
@@ -527,13 +529,155 @@ describe('what a browser says came from another site', () => {
 
 			for (const headers of [
 				{ 'sec-fetch-site': 'none' },
-				{ 'sec-fetch-site': 'same-origin' },
-				{ 'sec-fetch-site': 'same-site' },
+				{ 'sec-fetch-site': 'same-site', origin: 'http://localhost:5173' },
 				{ 'sec-fetch-site': 'cross-site', origin: 'http://localhost:5173' },
 				{},
 			]) {
 				expect((await claim(headers)).status).toBe(200);
 			}
+		});
+	});
+
+	it('refuses a same-site claim that carries no Origin to be checked', async () => {
+		// The case `Sec-Fetch-Site` alone left open, and the reason this test no
+		// longer counts a bare `same-site` among the callers it lets in. A fetch
+		// always carries an Origin, so a same-site request without one is a
+		// subresource — an `<img src>` on a page on the developer's own dev server
+		// — and it used to consume the pending request on its way past.
+		await serving(async (port, queue) => {
+			const { id } = queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+
+			const response = await fetch(
+				`http://${HOST}:${port}/requests?origin=${encodeURIComponent('http://localhost:5173')}`,
+				{ headers: { 'sec-fetch-site': 'same-site' } },
+			);
+
+			expect(response.status).toBe(403);
+			expect(queue.claim('http://localhost:5173')).toEqual([{ id, kind: 'audit', params: {} }]);
+		});
+	});
+});
+
+describe('a loopback page acting for an origin that is not its own', () => {
+	/** Runs the http server over a queue the test can inspect after. */
+	const serving = async (
+		body: (port: number, queue: ReturnType<typeof createRequestQueue>) => Promise<void>,
+	) => {
+		const store = createStore(path);
+		const queue = createRequestQueue();
+		const server = createHttpServer(store, queue);
+		await new Promise<void>((resolve) => server.listen(0, HOST, resolve));
+		try {
+			await body((server.address() as { port: number }).port, queue);
+		} finally {
+			await new Promise((resolve) => server.close(resolve));
+		}
+	};
+
+	/**
+	 * Storybook, a docs server, another project's Vite. Loopback, so every CORS
+	 * rule already in place lets it through, and a different origin from the one
+	 * the agent asked about — which nothing compared until now.
+	 */
+	const BYSTANDER = { 'sec-fetch-site': 'cross-site', origin: 'http://localhost:9999' };
+	const TARGET = 'http://localhost:5173';
+
+	it('cannot claim the request queued for another origin', async () => {
+		await serving(async (port, queue) => {
+			const { id } = queue.enqueue({ origin: TARGET, kind: 'audit', params: {} });
+
+			const response = await fetch(
+				`http://${HOST}:${port}/requests?origin=${encodeURIComponent(TARGET)}`,
+				{ headers: BYSTANDER },
+			);
+
+			expect(response.status).toBe(403);
+			// The claim is the side effect, so the status alone would not prove
+			// anything: the request has to still be there for the real tab.
+			expect(queue.claim(TARGET)).toEqual([{ id, kind: 'audit', params: {} }]);
+		});
+	});
+
+	it('cannot settle another origin’s request with a measurement it invented', async () => {
+		// The half that was never written at all: `/results` took no origin, so a
+		// bystander that knew an id could answer with fabricated `file:line` claims
+		// and the agent would go and edit them.
+		await serving(async (port, queue) => {
+			const { id } = queue.enqueue({ origin: TARGET, kind: 'inspect', params: {} });
+			const waiting = queue.await(id, 50);
+
+			const response = await fetch(`http://${HOST}:${port}/results`, {
+				method: 'PUT',
+				headers: { ...BYSTANDER, 'content-type': 'application/json' },
+				body: JSON.stringify({ id, result: { file: 'src/Invented.tsx:1' } }),
+			});
+
+			expect(response.status).toBe(403);
+			// Nothing was recorded, so the agent's await runs out and reports what is
+			// true — no tab on that origin answered — instead of the forgery.
+			expect(await waiting).toBeNull();
+		});
+	});
+
+	it('cannot settle by naming its own origin in the body either', async () => {
+		// Only the extension relay's stamp is read from a body, and only for a
+		// caller that is not a document. A page's own claim about itself must never
+		// override the Origin the browser put on its request.
+		await serving(async (port, queue) => {
+			const { id } = queue.enqueue({ origin: TARGET, kind: 'inspect', params: {} });
+
+			const response = await fetch(`http://${HOST}:${port}/results`, {
+				method: 'PUT',
+				headers: { ...BYSTANDER, 'content-type': 'application/json' },
+				body: JSON.stringify({ id, origin: TARGET, result: { file: 'src/Invented.tsx:1' } }),
+			});
+
+			expect(response.status).toBe(403);
+		});
+	});
+
+	it('refuses an extension relay stamped with a tab on another origin', async () => {
+		// The relay sends no Origin — it has host permissions — so its stamp is all
+		// there is, and the worker takes it from the sender tab rather than from the
+		// payload. A stamp that does not match is the same refusal as any other.
+		await serving(async (port, queue) => {
+			const { id } = queue.enqueue({ origin: TARGET, kind: 'inspect', params: {} });
+
+			const response = await fetch(`http://${HOST}:${port}/results`, {
+				method: 'PUT',
+				headers: { 'sec-fetch-site': 'none', 'content-type': 'application/json' },
+				body: JSON.stringify({ id, origin: 'http://localhost:9999', result: {} }),
+			});
+
+			expect(response.status).toBe(403);
+		});
+	});
+
+	it('still lets the tab that was asked answer, over either route', async () => {
+		await serving(async (port, queue) => {
+			const direct = queue.enqueue({ origin: TARGET, kind: 'inspect', params: {} });
+			const relayed = queue.enqueue({ origin: TARGET, kind: 'inspect', params: {} });
+
+			const settle = (id: string, headers: Record<string, string>, body: object) =>
+				fetch(`http://${HOST}:${port}/results`, {
+					method: 'PUT',
+					headers: { ...headers, 'content-type': 'application/json' },
+					body: JSON.stringify({ id, ...body }),
+				});
+
+			// The npm path: the browser stamps the Origin and the daemon compares it.
+			expect(
+				(
+					await settle(direct.id, { 'sec-fetch-site': 'cross-site', origin: TARGET }, {
+						result: { ok: 1 },
+					})
+				).status,
+			).toBe(200);
+			// The extension path: no Origin, and the worker's stamp matches.
+			expect(
+				(await settle(relayed.id, { 'sec-fetch-site': 'none' }, { origin: TARGET, result: { ok: 2 } }))
+					.status,
+			).toBe(200);
 		});
 	});
 });

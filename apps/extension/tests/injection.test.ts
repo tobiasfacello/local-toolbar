@@ -70,11 +70,26 @@ const loadServiceWorker = (
 	return state;
 };
 
-const send = (state: FakeChrome, message: unknown, tabId: number | undefined) =>
+/**
+ * Sends one message, with the origin the browser would report for the frame it
+ * came from.
+ *
+ * Overridable, and `null` for absent, because the agent channel now turns on it:
+ * the worker stamps the sender's origin over whatever the payload claimed.
+ */
+const send = (
+	state: FakeChrome,
+	message: unknown,
+	tabId: number | undefined,
+	origin: string | null = 'http://localhost:5173',
+) =>
 	new Promise<{ error: string | null; result: unknown }>((resolvePromise) => {
 		state.listener?.(
 			message,
-			{ tab: tabId === undefined ? undefined : { id: tabId, windowId: 1 } },
+			{
+				tab: tabId === undefined ? undefined : { id: tabId, windowId: 1 },
+				...(origin === null ? {} : { origin }),
+			},
 			(reply) => resolvePromise(reply as { error: string | null; result: unknown }),
 		);
 	});
@@ -224,16 +239,19 @@ describe('service worker', () => {
 		);
 	});
 
-	it('asks the daemon for requests the agent queued', async () => {
-		// Same shape as the ack check above: the daemon holds these, the page
-		// claims them on its own poll, and this is the loopback leg neither the
-		// page nor a strict connect-src can make directly.
+	it('claims for the tab that asked, not for the origin the page named', async () => {
+		// Same shape as the ack check above — the daemon holds these and the page
+		// claims them on its own poll — with one difference that is the whole
+		// point: the origin comes from the sender, not from the payload. Believing
+		// the payload let any script in the page claim the audit an agent queued
+		// for another port, and the daemon cannot tell: the relay's fetch carries
+		// no Origin of its own.
 		const fetchMock = vi.fn().mockResolvedValue({
 			ok: true,
 			json: async () => ({ requests: [{ id: 'r1', kind: 'audit', params: {} }] }),
 		});
 		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
-		const payload = { origin: 'http://localhost:5173' };
+		const payload = { origin: 'http://localhost:9999' };
 		const reply = await send(state, { type: 'agent-requests', payload }, 7);
 
 		expect(reply.result).toEqual({ requests: [{ id: 'r1', kind: 'audit', params: {} }] });
@@ -242,16 +260,38 @@ describe('service worker', () => {
 		);
 	});
 
-	it('hands the daemon the answer to a request it queued', async () => {
+	it('stamps the answer with the tab that produced it, overwriting any claim in it', async () => {
 		const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
 		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
-		const payload = { id: 'r1', result: { findings: [] } };
+		const payload = { id: 'r1', result: { findings: [] }, origin: 'http://localhost:9999' };
 		const reply = await send(state, { type: 'agent-results', payload }, 7);
 
 		expect(reply.error).toBe(null);
 		expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:7331/results');
 		expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'PUT' });
-		expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(payload);
+		expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+			id: 'r1',
+			result: { findings: [] },
+			origin: 'http://localhost:5173',
+		});
+	});
+
+	it('refuses the agent channel when it cannot tell which document is asking', async () => {
+		// Fail closed rather than fall back to the payload: an unknown sender is
+		// exactly the case where the payload's own claim is worth nothing. The page
+		// is not stranded — its transport reads a failed relay as "no extension
+		// here" and goes to loopback, where the browser stamps a real Origin.
+		const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
+
+		for (const message of [
+			{ type: 'agent-requests', payload: { origin: 'http://localhost:5173' } },
+			{ type: 'agent-results', payload: { id: 'r1', result: null } },
+		]) {
+			const reply = await send(state, message, 7, null);
+			expect(reply.error).toBe('no sender origin to act for');
+		}
+		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
 	it('asks the daemon whether it is there at all', async () => {

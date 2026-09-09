@@ -110,6 +110,20 @@ export const createRequestQueue = ({ maxPending = DEFAULT_MAX_PENDING } = {}) =>
 			return claimed;
 		},
 
+		/**
+		 * The origin this request was filed under, or `undefined` for an id the
+		 * queue never had.
+		 *
+		 * `/results` needs it because a settle names only an id: without asking the
+		 * queue whose request that id is, the route has nothing to compare the
+		 * caller against, and any other loopback page could answer work it was
+		 * never handed. The two facts are deliberately distinguishable — an unknown
+		 * id is not a refusal, it is the 404 that route already had.
+		 */
+		originOf(id) {
+			return requests.get(id)?.origin;
+		},
+
 		/** Records the browser's answer and wakes anything awaiting it. Reports whether the id was known. */
 		settle(id, result) {
 			const request = requests.get(id);

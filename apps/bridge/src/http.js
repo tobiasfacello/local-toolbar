@@ -99,6 +99,60 @@ const allowedOrigin = (origin) => (LOOPBACK_ORIGIN.test(origin ?? '') ? origin :
 const foreignSite = (request) =>
 	request.headers['sec-fetch-site'] === 'cross-site' && !allowedOrigin(request.headers.origin);
 
+/**
+ * Whether this caller may act on the work queued for `origin` — claim it, or
+ * settle it.
+ *
+ * `allowedOrigin` decides who may *read* an answer. This decides whose answer it
+ * is, which the daemon never asked at all: `GET /requests?origin=X` compared `X`
+ * to nothing and `PUT /results` took no origin whatsoever. So a page on any other
+ * loopback port — Storybook, a docs server, another project's Vite — could claim
+ * the request an agent queued for `:5173` and settle it with a measurement it
+ * invented, and the agent would go and edit the `file:line` in it. That is
+ * disclosure and forgery, not the denial of service it was written down as.
+ *
+ * The browser half of the rule already existed — `transport.ts` claims only for
+ * `location.origin`, with a comment about "confident file:line computed from the
+ * wrong application". This is the half that does not depend on the caller being
+ * the code we wrote.
+ *
+ * `Origin` is what gets compared because the browser stamps it and page script
+ * cannot: it rides on every CORS fetch and on every request whose method is not
+ * GET or HEAD. A document that carries none — a bare `<img src>`, a `no-cors`
+ * fetch — fails the comparison rather than skipping it, which also closes the
+ * one case `Sec-Fetch-Site` alone left open: a page on the developer's own dev
+ * server sends `same-site` with no `Origin`, and used to consume the pending
+ * request that way.
+ *
+ * Two callers have no origin to compare and are trusted regardless:
+ *
+ * - **No `Sec-Fetch-Site` at all** — not a browser. The MCP process's own
+ *   `fetch`, curl. No CORS rule ever protected against a program already running
+ *   on the developer's machine, and this daemon has no authentication to offer
+ *   one instead.
+ * - **`Sec-Fetch-Site: none`** — the extension's service worker, measured rather
+ *   than assumed (see `foreignSite`), which fetches with host permissions and
+ *   sends no `Origin`. Page script cannot produce `none`: a browser only sets it
+ *   for a request no document initiated. The extension path's own origin
+ *   discipline is enforced where the origin is actually knowable —
+ *   `service-worker.js` stamps the *sender tab's* origin onto the claim and onto
+ *   the result, instead of trusting the `payload.origin` the page's world hands
+ *   it over the bridge.
+ *
+ * `stamped` is that worker's stamp, and it is read only for callers that are not
+ * documents: a body cannot be trusted to name its own author when page script is
+ * what writes it. An older extension build that stamps nothing still works —
+ * there is then simply nothing to check, exactly as before.
+ */
+const mayActFor = (request, origin, stamped) => {
+	const site = request.headers['sec-fetch-site'];
+	if (site !== undefined && site !== 'none') return request.headers.origin === origin;
+	return stamped === undefined || stamped === origin;
+};
+
+/** Same sentence for a refused claim and a refused settle: it is one rule. */
+const FOREIGN_ORIGIN = { error: 'a caller may only act for its own origin' };
+
 const send = (response, status, payload, origin) => {
 	const body = JSON.stringify(payload);
 	const allowed = allowedOrigin(origin);
@@ -214,6 +268,10 @@ export const createHttpServer = (store, queue = createRequestQueue()) =>
 				reply(400, { error: 'origin is required' });
 				return;
 			}
+			if (!mayActFor(request, origin)) {
+				reply(403, FOREIGN_ORIGIN);
+				return;
+			}
 			reply(200, { requests: queue.claim(origin) });
 			return;
 		}
@@ -224,6 +282,17 @@ export const createHttpServer = (store, queue = createRequestQueue()) =>
 					const id = payload?.id;
 					if (typeof id !== 'string' || !id) {
 						reply(400, { error: 'id is required' });
+						return;
+					}
+					// The origin the queue filed this request under is the only one
+					// entitled to answer it, and after the check above `claim` hands an
+					// entry out to nobody else — so an answer arriving from any other
+					// origin is by construction not from the page that was asked. An id
+					// the queue does not know has no origin to check and falls through to
+					// the 404 below, which is the answer it already had.
+					const target = queue.originOf(id);
+					if (target !== undefined && !mayActFor(request, target, payload?.origin)) {
+						reply(403, FOREIGN_ORIGIN);
 						return;
 					}
 					// Whatever the browser could not produce still counts as an

@@ -114,24 +114,63 @@ const agentAcks = async (payload) => {
 };
 
 /**
+ * The origin of the document this message came from, as the browser reports it.
+ *
+ * Everything else on this relay takes the origin from the payload, which is fine
+ * for the comment channels: extension storage is scoped to the extension, so one
+ * tab legitimately syncs and acks comments left on other localhost ports. The
+ * agent channel is the opposite case. There the origin decides which queued work
+ * gets claimed and which pending request gets answered, so believing the page
+ * would let any script in it claim the audit an agent queued for another port and
+ * settle it with a measurement it invented. `sender` is filled in by the browser
+ * from the frame the message came from, and page script cannot reach it.
+ *
+ * `sender.url` is the fallback because `origin` is the newer of the two fields;
+ * both are the browser's account, neither is the page's.
+ */
+const senderOrigin = (sender) => {
+	if (sender?.origin) return sender.origin;
+	try {
+		return new URL(sender?.url ?? '').origin;
+	} catch {
+		return null;
+	}
+};
+
+/**
+ * Refuses to act at all rather than falling back to what the page claimed.
+ *
+ * A relay that cannot tell who is asking has nothing to stamp, and stamping the
+ * payload's own answer would be the defect rather than a fallback. The refusal is
+ * not a dead end either: the page's transport reads a failed relay as "no
+ * extension here" and goes straight to loopback, where the daemon compares the
+ * `Origin` the browser puts on that fetch instead.
+ */
+const actingFor = (origin) => {
+	if (!origin) throw new Error('no sender origin to act for');
+	return origin;
+};
+
+/**
  * What the agent is asking the browser to do — an audit, an inspection, a
  * measurement — queued the same way a resolution already is, and polled the
  * same way: on the page's own timer, since there is no other channel that
  * pushes from the daemon to a tab that never asked.
  */
-const agentRequests = async (payload) => {
-	const origin = payload?.origin ?? '';
+const agentRequests = async (origin) => {
 	const response = await fetch(`${DAEMON_ORIGIN}/requests?origin=${encodeURIComponent(origin)}`);
 	if (!response.ok) throw new Error(`daemon answered ${response.status}`);
 	return response.json();
 };
 
 /** Hands the daemon the answer to one request it queued, so the agent's `await` on the other end can stop waiting. */
-const agentResults = async (payload) => {
+const agentResults = async (payload, origin) => {
 	const response = await fetch(`${DAEMON_ORIGIN}/results`, {
 		method: 'PUT',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify(payload ?? {}),
+		// Overwritten rather than defaulted: an origin the page supplied here is
+		// precisely the claim the daemon must not be given.
+		body: JSON.stringify({ ...(payload ?? {}), origin }),
 	});
 	if (!response.ok) throw new Error(`daemon answered ${response.status}`);
 	return response.json();
@@ -167,8 +206,8 @@ const HANDLERS = {
 	capture: (tab, payload) => capture(tab, payload),
 	'agent-sync': (_tab, payload) => agentSync(payload),
 	'agent-acks': (_tab, payload) => agentAcks(payload),
-	'agent-requests': (_tab, payload) => agentRequests(payload),
-	'agent-results': (_tab, payload) => agentResults(payload),
+	'agent-requests': (_tab, _payload, origin) => agentRequests(actingFor(origin)),
+	'agent-results': (_tab, payload, origin) => agentResults(payload, actingFor(origin)),
 	'agent-health': () => agentHealth(),
 	storage: (_tab, payload) => storage(payload),
 };
@@ -185,7 +224,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 	(async () => {
 		try {
-			sendResponse({ error: null, result: await handler(tab, message.payload) });
+			sendResponse({
+				error: null,
+				result: await handler(tab, message.payload, senderOrigin(sender)),
+			});
 		} catch (error) {
 			sendResponse({ error: error?.message ?? String(error), result: null });
 		}
