@@ -154,6 +154,33 @@ const groupByOrigin = (comments: Comment[]): Map<string, Comment[]> => {
 };
 
 /**
+ * Tries the extension relay, then loopback, and says when neither answered.
+ *
+ * Both legs are here for the reason they are everywhere in this file: the
+ * extension relays when it is there, and the npm path reaches loopback from the
+ * page directly. What a reply *means* stays the caller's business — a status the
+ * daemon chose is an answer to a poll and a failure to a push — so each leg is
+ * passed as the code that reads its own reply, and the one thing all of them
+ * agreed on is what this returns: `null` for nobody listening at all.
+ */
+const reachDaemon = async <T>(
+	relay: () => Promise<T>,
+	loopback: () => Promise<T>,
+): Promise<T | null> => {
+	try {
+		return await relay();
+	} catch {
+		// No extension relaying for this page. On the npm path the page and the
+		// daemon are both on localhost, so a direct request works.
+	}
+	try {
+		return await loopback();
+	} catch {
+		return null;
+	}
+};
+
+/**
  * Mirrors the open set to the local agent daemon, one PUT per origin.
  *
  * Still silent on failure: the daemon is optional, there may be no agent
@@ -219,22 +246,17 @@ export const createAgentTransport = (
 	 * "unreachable" would put "no agent listening" in front of a user whose agent
 	 * is listening, and re-probe `/health` on every round for the life of the tab.
 	 */
-	const askAcks = async (origin: string): Promise<string[] | null> => {
-		try {
-			return (await requestViaBridge<AckReply>(ACKS, { origin }))?.ids ?? [];
-		} catch {
-			// No extension relaying for this page.
-		}
-		try {
-			const response = await fetch(
-				`${DAEMON_ORIGIN}/acks?origin=${encodeURIComponent(origin)}`,
-			);
-			if (!response.ok) return [];
-			return ((await response.json()) as AckReply).ids ?? [];
-		} catch {
-			return null;
-		}
-	};
+	const askAcks = (origin: string): Promise<string[] | null> =>
+		reachDaemon(
+			async () => (await requestViaBridge<AckReply>(ACKS, { origin }))?.ids ?? [],
+			async () => {
+				const response = await fetch(
+					`${DAEMON_ORIGIN}/acks?origin=${encodeURIComponent(origin)}`,
+				);
+				if (!response.ok) return [];
+				return ((await response.json()) as AckReply).ids ?? [];
+			},
+		);
 
 	/**
 	 * Asks one origin's worth of queued requests, by whichever route is open.
@@ -243,22 +265,17 @@ export const createAgentTransport = (
 	 * the extension relays when it is there, the npm path reaches loopback from
 	 * the page directly. Null means the same thing here as there.
 	 */
-	const claimRequests = async (origin: string): Promise<AgentRequest[] | null> => {
-		try {
-			return (await requestViaBridge<RequestsReply>(REQUESTS, { origin }))?.requests ?? [];
-		} catch {
-			// No extension relaying for this page.
-		}
-		try {
-			const response = await fetch(
-				`${DAEMON_ORIGIN}/requests?origin=${encodeURIComponent(origin)}`,
-			);
-			if (!response.ok) return [];
-			return ((await response.json()) as RequestsReply).requests ?? [];
-		} catch {
-			return null;
-		}
-	};
+	const claimRequests = (origin: string): Promise<AgentRequest[] | null> =>
+		reachDaemon(
+			async () => (await requestViaBridge<RequestsReply>(REQUESTS, { origin }))?.requests ?? [],
+			async () => {
+				const response = await fetch(
+					`${DAEMON_ORIGIN}/requests?origin=${encodeURIComponent(origin)}`,
+				);
+				if (!response.ok) return [];
+				return ((await response.json()) as RequestsReply).requests ?? [];
+			},
+		);
 
 	/**
 	 * Hands the daemon the answer to one request, so the agent's `await` on the
@@ -271,21 +288,18 @@ export const createAgentTransport = (
 	 * over instead.
 	 */
 	const settleRequest = async (id: string, result: unknown): Promise<void> => {
-		try {
-			await requestViaBridge(RESULTS, { id, result });
-			return;
-		} catch {
-			// No extension relaying for this page.
-		}
-		try {
-			await fetch(`${DAEMON_ORIGIN}/results`, {
-				method: 'PUT',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ id, result }),
-			});
-		} catch {
-			// See above.
-		}
+		// The one leg that reads nothing back, not even the status: there is no
+		// answer to an answer, and a daemon that refused it is the same dead end
+		// as a daemon that vanished.
+		await reachDaemon<unknown>(
+			() => requestViaBridge(RESULTS, { id, result }),
+			() =>
+				fetch(`${DAEMON_ORIGIN}/results`, {
+					method: 'PUT',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ id, result }),
+				}),
+		);
 	};
 
 	/**
@@ -298,20 +312,14 @@ export const createAgentTransport = (
 	 * below) can never speak to whether a daemon exists when it has nothing in
 	 * it to answer for.
 	 */
-	const probeHealth = async (): Promise<boolean> => {
-		try {
-			await requestViaBridge(HEALTH, {});
-			return true;
-		} catch {
-			// No extension relaying for this page.
-		}
-		try {
-			const response = await fetch(`${DAEMON_ORIGIN}/health`);
-			return response.ok;
-		} catch {
-			return false;
-		}
-	};
+	const probeHealth = async (): Promise<boolean> =>
+		(await reachDaemon(
+			async () => {
+				await requestViaBridge(HEALTH, {});
+				return true;
+			},
+			async () => (await fetch(`${DAEMON_ORIGIN}/health`)).ok,
+		)) ?? false;
 
 	/**
 	 * One round of asking — both what the agent resolved and what it is asking
@@ -425,25 +433,27 @@ export const createAgentTransport = (
 		// Trimmed per origin, because the ceiling applies to this PUT's body and
 		// each origin gets its own.
 		const payload = { origin, comments: trimForSync(comments) };
-		try {
-			applyAck(await requestViaBridge<SyncReply>(SYNC, payload));
-			return true;
-		} catch {
-			// No extension relaying for this page. On the npm path the page and the
-			// daemon are both on localhost, so a direct request works.
-		}
-		try {
-			const response = await fetch(`${DAEMON_ORIGIN}/comments`, {
-				method: 'PUT',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify(payload),
-			});
-			if (!response.ok) return false;
-			applyAck((await response.json()) as SyncReply);
-			return true;
-		} catch {
-			return false;
-		}
+		// The one leg where a status the daemon chose is a failure rather than an
+		// answer: a refused push is one that has to be offered again, so this reads
+		// `!ok` as `false` where the polls above read it as an empty answer.
+		return (
+			(await reachDaemon(
+				async () => {
+					applyAck(await requestViaBridge<SyncReply>(SYNC, payload));
+					return true;
+				},
+				async () => {
+					const response = await fetch(`${DAEMON_ORIGIN}/comments`, {
+						method: 'PUT',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify(payload),
+					});
+					if (!response.ok) return false;
+					applyAck((await response.json()) as SyncReply);
+					return true;
+				},
+			)) ?? false
+		);
 	};
 
 	/**
