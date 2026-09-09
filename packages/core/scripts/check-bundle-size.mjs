@@ -25,8 +25,13 @@ import { build } from 'esbuild';
  * Those five instruments have landed, so that reason is spent. Whoever reaches
  * this ceiling next should not raise it again: the next increase is the
  * on-demand loading subproject described in the paragraph above, not another
- * number. The 40 → 48 KB raise bought the instruments, and there is roughly
- * 1.5 KB left in it — enough for a fix, not for a feature.
+ * number. The 40 → 48 KB raise bought the instruments, and what is left of it
+ * is enough for a fix, not for a feature.
+ *
+ * How much is left is a measurement, not a number to quote from here: run this
+ * script. The figure that used to sit in this paragraph — "roughly 1.5 KB" —
+ * was already twice the truth by the time anyone read it, which is how a stale
+ * comment funds a feature the budget cannot actually pay for.
  */
 const LIMIT_BYTES = 48 * 1024;
 const OUT = 'dist/size-check.js';
