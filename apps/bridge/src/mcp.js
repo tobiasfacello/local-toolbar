@@ -233,6 +233,28 @@ const ANSWER_TIMEOUT_MS = 15000;
 
 const missingOrigin = () => 'Falta el origin, por ejemplo http://localhost:5173.';
 
+/**
+ * Named after the argument the schema declares, because the cost of not saying so
+ * was measured: only `origin` was validated, so a call with no `selector` went to
+ * the browser, which answered `Falta el selector.` — after the agent had waited
+ * out the whole 15s budget for a round trip that could never work, and with
+ * `run_audit`'s "no tab open" as the likelier reading of the delay.
+ */
+const missingSelector = (field) =>
+	`Falta ${field}: un selector CSS que apunte al elemento, por ejemplo "#total".`;
+
+/**
+ * The browser settled, but with neither a measurement nor a reason.
+ *
+ * `result.error ?? result.measurement` used to be the whole answer, and an
+ * answer carrying neither rendered the literal string "undefined" into the tool's
+ * output — a tool telling an agent "undefined" is worse than a tool telling it
+ * something went wrong, because the first reads like a value.
+ */
+const unreadableAnswer = (origin) =>
+	`La pestaña en ${origin} contestó sin medición y sin motivo. Volvé a intentarlo; ` +
+	'si sigue igual, revisá la consola de esa pestaña.';
+
 // Named after what was actually sent, not a generic "invalid argument": a
 // model that misspells one of three exact strings needs to see its own typo
 // and the valid set side by side, not go re-read the tool's schema to find
@@ -406,16 +428,23 @@ export const callTool = async (store, name, args = {}, queue) => {
 		}
 		case 'inspect_element': {
 			if (typeof args.origin !== 'string' || !args.origin) return text(missingOrigin());
+			if (typeof args.selector !== 'string' || !args.selector) {
+				return text(missingSelector('selector'));
+			}
 			const result = await askBrowser(queue, args.origin, 'inspect', { selector: args.selector });
-			return text(result.error ?? result.measurement);
+			return text(result.error ?? result.measurement ?? unreadableAnswer(args.origin));
 		}
 		case 'measure_gap': {
 			if (typeof args.origin !== 'string' || !args.origin) return text(missingOrigin());
+			if (typeof args.selector !== 'string' || !args.selector) {
+				return text(missingSelector('selector'));
+			}
+			if (typeof args.to !== 'string' || !args.to) return text(missingSelector('to'));
 			const result = await askBrowser(queue, args.origin, 'measure', {
 				selector: args.selector,
 				to: args.to,
 			});
-			return text(result.error ?? result.measurement);
+			return text(result.error ?? result.measurement ?? unreadableAnswer(args.origin));
 		}
 		default:
 			throw new Error(`unknown tool: ${name}`);

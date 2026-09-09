@@ -127,6 +127,19 @@ describe('formatFinding', () => {
 		expect(line).not.toContain('null');
 	});
 
+	it('carries the detail, which is the half that says what to do about it', async () => {
+		// Pinned against apps/bridge/tests/bridge.test.ts's own `formatFinding`
+		// tests, byte for byte, the same way the location line already is.
+		const { formatFinding } = await import('../src/engine/format.js');
+		expect(
+			formatFinding({ ...base, detail: 'Images must have alternate text (WCAG 2.1 AA)' }),
+		).toBe(
+			'[<img class="hero"> — no React source available]\n' +
+				'  a11y critical — image-alt: Images must have alternate text\n' +
+				'  detail — Images must have alternate text (WCAG 2.1 AA)',
+		);
+	});
+
 	it('emits one block per finding', async () => {
 		const { formatFindings } = await import('../src/engine/format.js');
 		expect(formatFindings([base, { ...base, id: 'b' }]).split('\n')).toHaveLength(4);

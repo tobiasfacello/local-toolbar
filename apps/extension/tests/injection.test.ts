@@ -337,9 +337,9 @@ const mountBridge = (
 ) => {
 	// The bridge marks documentElement so the main world can tell "no extension"
 	// from "the extension is thinking" without waiting out a timeout.
-	const marked = new Set<string>();
+	const marked = new Map<string, string>();
 	const target = Object.assign(new EventTarget(), {
-		documentElement: { setAttribute: (name: string) => marked.add(name) },
+		documentElement: { setAttribute: (name: string, value: string) => marked.set(name, value) },
 		marked,
 	});
 	// eslint-disable-next-line no-new-func
@@ -421,9 +421,9 @@ describe('bridge', () => {
 		const sendMessage = vi.fn((_m: unknown, cb: (reply: unknown) => void) =>
 			cb({ error: null, result: null }),
 		);
-		const marked = new Set<string>();
+		const marked = new Map<string, string>();
 		const target = Object.assign(new EventTarget(), {
-			documentElement: { setAttribute: (name: string) => marked.add(name) },
+			documentElement: { setAttribute: (name: string, value: string) => marked.set(name, value) },
 		});
 		// eslint-disable-next-line no-new-func
 		new Function('chrome', 'document', read('bridge.js'))(
@@ -432,6 +432,46 @@ describe('bridge', () => {
 		);
 
 		expect(marked.has('data-local-toolbar-bridge')).toBe(true);
+		// The value says this relay echoes a request's own id back. It lives on the
+		// same attribute so an older page bundle keeps seeing the marker it looks for.
+		expect(marked.get('data-local-toolbar-bridge')).toBe('2');
+	});
+
+	it('unwraps a correlated request and echoes its id back with the reply', async () => {
+		// Without the echo the page cannot tell two replies on one channel apart, and
+		// the first to arrive resolves both. Unwrapping matters just as much: forwarded
+		// whole, the envelope would reach the service worker as the payload and every
+		// handler would read undefined out of it.
+		const sendMessage = vi.fn((message: { payload: unknown }, cb: (reply: unknown) => void) =>
+			cb({ error: null, result: `saw ${JSON.stringify(message.payload)}` }),
+		);
+		const reply = (await mountBridge(
+			{ runtime: { sendMessage, lastError: undefined } },
+			'local-toolbar:storage',
+			{ ltId: '7', payload: { action: 'get', key: 'k' } },
+		)) as { result: unknown; ltId?: string };
+
+		expect(reply.result).toBe('saw {"action":"get","key":"k"}');
+		expect(reply.ltId).toBe('7');
+	});
+
+	it('adds no id to the reply for a page bundle that sent none', async () => {
+		// An older bundle listens once and reads whatever arrives; an id it never
+		// asked for is harmless, but the absence is what pins the two shapes apart.
+		const sendMessage = vi.fn((_m: unknown, cb: (reply: unknown) => void) =>
+			cb({ error: null, result: null }),
+		);
+		const reply = (await mountBridge(
+			{ runtime: { sendMessage, lastError: undefined } },
+			'local-toolbar:storage',
+			{ action: 'get', key: 'k' },
+		)) as { ltId?: string };
+
+		expect(sendMessage.mock.calls[0]?.[0]).toEqual({
+			type: 'storage',
+			payload: { action: 'get', key: 'k' },
+		});
+		expect('ltId' in reply).toBe(false);
 	});
 
 	it('serves every channel the overlay depends on', async () => {

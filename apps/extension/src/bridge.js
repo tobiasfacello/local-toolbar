@@ -34,20 +34,34 @@ const CHANNELS = [
 ];
 
 /**
- * Announces the bridge to the main world.
+ * Announces the bridge to the main world, and says which protocol it speaks.
  *
  * The two worlds share the DOM and nothing else, so an attribute is the only
  * thing the overlay can see from here. Without it the overlay has no way to
  * distinguish "the extension is thinking" from "there is no extension", and
  * would wait out a timeout on every storage read of every npm-path install.
+ *
+ * `'2'` says this relay echoes a request's own id back with its reply — see
+ * `BRIDGE_CORRELATED` in packages/core/src/bridge.ts. The value is what an older
+ * page bundle ignores while still seeing the attribute, which is why the version
+ * lives here rather than in a second attribute nobody would look for.
  */
-document.documentElement.setAttribute('data-local-toolbar-bridge', '');
+document.documentElement.setAttribute('data-local-toolbar-bridge', '2');
 
 for (const channel of CHANNELS) {
 	document.addEventListener(channel.request, (event) => {
-		const detail = event instanceof CustomEvent ? event.detail : undefined;
+		const sent = event instanceof CustomEvent ? event.detail : undefined;
+		// An envelope from a page bundle that correlates its replies, or the bare
+		// payload from one that does not. Both, because the bundle and this extension
+		// are installed and updated separately, so either can be the older half.
+		const envelope = sent && typeof sent === 'object' && 'ltId' in sent ? sent : null;
+		const detail = envelope ? envelope.payload : sent;
 		const respond = (payload) =>
-			document.dispatchEvent(new CustomEvent(`${channel.request}:done`, { detail: payload }));
+			document.dispatchEvent(
+				new CustomEvent(`${channel.request}:done`, {
+					detail: envelope ? { ...payload, ltId: envelope.ltId } : payload,
+				}),
+			);
 
 		try {
 			chrome.runtime.sendMessage({ type: channel.type, payload: detail }, (reply) => {

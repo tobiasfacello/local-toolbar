@@ -117,6 +117,24 @@ describe('format contract', () => {
 		expect(line).toContain('  layout-shift — score 0.14');
 		expect(line).not.toContain('null');
 	});
+
+	it('carries the detail, which is the half that says what to do about it', async () => {
+		// `toAgentFinding` has always put `detail` on the wire and neither renderer
+		// read it, so the agent got the rule's name and had to know the rest.
+		const finding = {
+			id: 'a11y:image-alt:img',
+			kind: 'a11y',
+			title: 'image-alt: Images must have alternate text',
+			detail: 'Images must have alternate text (WCAG 2.1 AA)',
+			severity: 'critical',
+			location: { preview: '<img class="hero">', componentName: null, source: null, listItemKey: null },
+		};
+		expect(formatFinding(finding)).toBe(
+			'[<img class="hero"> — no React source available]\n' +
+				'  a11y critical — image-alt: Images must have alternate text\n' +
+				'  detail — Images must have alternate text (WCAG 2.1 AA)',
+		);
+	});
 });
 
 describe('store', () => {
@@ -397,6 +415,56 @@ describe('who the daemon lets talk to it from a page', () => {
 			expect(await allowedFor(port, 'http://localhost:5173')).toBe('http://localhost:5173');
 			expect(await allowedFor(port, 'http://127.0.0.1:8000')).toBe('http://127.0.0.1:8000');
 			expect(await allowedFor(port, 'http://[::1]:3000')).toBe('http://[::1]:3000');
+		});
+	});
+
+	it('reflects the other addresses a dev server is really reached on', async () => {
+		// Every one of these was denied, which silently killed the npm path for
+		// anyone using them — the page just cannot talk to the daemon, with no
+		// error a developer would go looking for. `app.localhost` is the reviewer's
+		// own repro, and the extension manifest already matched `*.localhost`.
+		await serving(async (port) => {
+			for (const origin of [
+				'http://app.localhost:3000',
+				'http://a.b.localhost:3000',
+				'http://127.0.0.2:3000',
+				'http://192.168.1.20:5173',
+				'http://10.0.0.7:5173',
+				'http://172.16.4.9:5173',
+				'http://myapp.test:3000',
+				'http://dev.myapp.local:3000',
+				'https://app.internal:8443',
+			]) {
+				expect(await allowedFor(port, origin)).toBe(origin);
+			}
+		});
+	});
+
+	it('still denies everything the widening was not for', async () => {
+		// The cases the earlier review closed, re-run against the wider shape: a
+		// name that merely starts with or contains a loopback one, an alias on a
+		// publicly registrable TLD (an `Origin` cannot tell that apart from the real
+		// site of the same name), a routable address, and an uppercase host, which
+		// is not a browser building an `Origin`.
+		await serving(async (port) => {
+			for (const origin of [
+				'http://localhost.evil.example',
+				'http://localhost@evil.example',
+				'http://evil.example/localhost',
+				'http://127.0.0.1.evil.example',
+				'http://xlocalhost:3000',
+				'http://localhostx:3000',
+				'http://myapp.dev:3000',
+				'http://app.example.com:3000',
+				'http://8.8.8.8:3000',
+				'http://172.15.0.1:3000',
+				'http://172.32.0.1:3000',
+				'http://192.169.1.1:3000',
+				'http://LOCALHOST:5173',
+				'http://APP.LOCALHOST:5173',
+			]) {
+				expect(await allowedFor(port, origin)).toBeNull();
+			}
 		});
 	});
 
@@ -1178,7 +1246,8 @@ describe('the measurement tools', () => {
 		expect(queue.enqueued).toEqual([{ origin: 'http://localhost:5173', kind: 'audit', params: {} }]);
 		expect(result.content[0].text).toBe(
 			'[<img class="hero"> in Hero (at src/Hero.tsx:24:6)]\n' +
-				'  a11y critical — image-alt: Images must have alternate text',
+				'  a11y critical — image-alt: Images must have alternate text\n' +
+				'  detail — Images must have alternate text (WCAG 2.1 AA)',
 		);
 	});
 
@@ -1290,6 +1359,42 @@ describe('the measurement tools', () => {
 			{ origin: 'http://localhost:5173', kind: 'inspect', params: { selector: '.cta' } },
 		]);
 		expect(result.content[0].text).toBe('[<button class="cta"> in Hero]\n  box — 100×40');
+	});
+
+	it('names the missing argument instead of burning the whole budget on it', async () => {
+		// The schema declares `selector` required and only `origin` was checked, so a
+		// call without one went to the browser, waited out the full 15s, and came back
+		// with an answer an agent reads as "no tab open" — for a call that could never
+		// have worked. Nothing is enqueued: that is the part that costs the time.
+		const store = createStore(path);
+		const queue = fakeQueue({ measurement: 'unreachable' });
+
+		for (const args of [
+			{ tool: 'inspect_element', args: { origin: 'http://localhost:5173' }, names: 'selector' },
+			{ tool: 'measure_gap', args: { origin: 'http://localhost:5173' }, names: 'selector' },
+			{ tool: 'measure_gap', args: { origin: 'http://localhost:5173', selector: '.a' }, names: 'to' },
+		]) {
+			const result = await callTool(store, args.tool, args.args, queue);
+			expect(result.content[0].text).toContain(`Falta ${args.names}`);
+		}
+		expect(queue.enqueued).toEqual([]);
+	});
+
+	it('says the browser answered with nothing rather than the word undefined', async () => {
+		// `result.error ?? result.measurement` on an answer carrying neither rendered
+		// the literal string "undefined" into the tool's output, which an agent reads
+		// as a value rather than as a failure.
+		const store = createStore(path);
+
+		const result = await callTool(
+			store,
+			'inspect_element',
+			{ origin: 'http://localhost:5173', selector: '.cta' },
+			fakeQueue({}),
+		);
+
+		expect(result.content[0].text).not.toContain('undefined');
+		expect(result.content[0].text).toContain('http://localhost:5173');
 	});
 
 	it('relays a selector error from the browser rather than inventing one', async () => {

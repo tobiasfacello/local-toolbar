@@ -62,13 +62,22 @@ export const formatContexts = (contexts: ResolvedContext[]): string =>
  * When the context never resolved, the captured preview stands in. Saying so is
  * the point: a finding whose element unmounted is still worth reporting, and
  * inventing a location for it would be worse than admitting there is none.
+ *
+ * `detail` is the half that says what to do about it — axe's explanation and its
+ * link to the guideline, the token the spacing missed. It crossed to the agent in
+ * `toAgentFinding` and was then dropped by every renderer on both sides, so the
+ * agent was handed `image-alt: Images must have alternate text` and had to know
+ * the rest already. Omitted when empty rather than left as a bare dash: the
+ * auditors that measure a quantity have nothing to add to their own title.
  */
 export const formatFinding = (finding: Finding): string => {
 	const location = finding.context
 		? formatContext(finding.context)
 		: `[${finding.preview} — no React source available]`;
 	const qualifier = finding.severity ? ` ${finding.severity}` : '';
-	return `${location}\n  ${finding.kind}${qualifier} — ${finding.title}`;
+	const lines = [location, `  ${finding.kind}${qualifier} — ${finding.title}`];
+	if (finding.detail) lines.push(`  detail — ${finding.detail}`);
+	return lines.join('\n');
 };
 
 export const formatFindings = (findings: Finding[]): string =>

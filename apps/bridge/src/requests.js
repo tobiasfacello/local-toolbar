@@ -66,9 +66,25 @@ export const createRequestQueue = ({ maxPending = DEFAULT_MAX_PENDING } = {}) =>
 		return true;
 	};
 
-	/** The backstop for a caller that enqueues and never awaits. */
+	/**
+	 * The backstop for a caller that enqueues and never awaits.
+	 *
+	 * The oldest *unanswered* entry, not simply the oldest. A settled entry is an
+	 * answer the browser already went and produced and that an `await` is about to
+	 * collect — discarding that to make room is throwing away the one thing in the
+	 * Map that has value, and the caller then waits out its full timeout to be told
+	 * `null` for work that had in fact been done. Only when everything held is
+	 * settled does the oldest of those go, because the cap has to mean something.
+	 */
 	const evictOldest = () => {
-		const oldest = requests.keys().next().value;
+		let oldest;
+		for (const [id, request] of requests) {
+			if (oldest === undefined) oldest = id;
+			if (!request.settled) {
+				oldest = id;
+				break;
+			}
+		}
 		if (oldest === undefined) return;
 		// Resolve to null rather than leaving a waiter to time out on its own —
 		// the entry backing it is gone either way, so there is nothing left to

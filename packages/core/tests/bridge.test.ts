@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BRIDGE_ATTRIBUTE, hasBridge, requestViaBridge } from '../src/bridge.js';
+import { BRIDGE_ATTRIBUTE, BRIDGE_CORRELATED, hasBridge, requestViaBridge } from '../src/bridge.js';
 
+/** An older relay, which announces itself and echoes nothing back. */
 const announce = () => document.documentElement.setAttribute(BRIDGE_ATTRIBUTE, '');
+/** A relay that echoes each request's own id back with its reply. */
+const announceCorrelated = () =>
+	document.documentElement.setAttribute(BRIDGE_ATTRIBUTE, BRIDGE_CORRELATED);
 
 /**
  * Answers one request, then stops listening.
@@ -69,6 +73,44 @@ describe('requestViaBridge', () => {
 		await expect(requestViaBridge('local-toolbar:agent-sync')).rejects.toThrow(
 			'daemon answered 500',
 		);
+	});
+
+	it('takes the reply meant for it, not whichever answer lands first', async () => {
+		// The reply event is the request's name plus `:done` and used to carry
+		// nothing else, so two in flight on one channel both resolved from the first
+		// answer to arrive — an `agent-results` acknowledgement handed back as an
+		// `agent-requests` claim, or one measurement attributed to another request.
+		announceCorrelated();
+		const envelopes: Array<{ ltId: string; payload: unknown }> = [];
+		document.addEventListener('local-toolbar:capture', (event) => {
+			envelopes.push((event as CustomEvent).detail);
+		});
+
+		const first = requestViaBridge('local-toolbar:capture', { rect: { x: 1 } });
+		const second = requestViaBridge('local-toolbar:capture', { rect: { x: 2 } });
+		expect(envelopes).toHaveLength(2);
+		// Answered out of order on purpose: the second request's answer arriving
+		// first is exactly the case the ids exist for.
+		for (const envelope of [envelopes[1], envelopes[0]]) {
+			document.dispatchEvent(
+				new CustomEvent('local-toolbar:capture:done', {
+					detail: { error: null, result: envelope.payload, ltId: envelope.ltId },
+				}),
+			);
+		}
+
+		expect(await first).toEqual({ rect: { x: 1 } });
+		expect(await second).toEqual({ rect: { x: 2 } });
+	});
+
+	it('wraps the payload only for a relay that says it echoes the id', async () => {
+		// The page's bundle and the extension are installed separately, so either
+		// can be the older half. An older relay would forward the envelope itself as
+		// the payload, and the service worker would read no origin in it.
+		announce();
+		const seen = replyOnce('local-toolbar:capture', { error: null });
+		await requestViaBridge('local-toolbar:capture', { rect: { x: 1 } });
+		expect(seen).toEqual([{ rect: { x: 1 } }]);
 	});
 
 	it('gives up on a bridge that announced itself and then went quiet', async () => {

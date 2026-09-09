@@ -99,6 +99,36 @@ describe('createRequestQueue', () => {
 		expect(ids).toHaveLength(2);
 	});
 
+	it('evicts an unanswered request in preference to an answer nobody has collected', async () => {
+		// The answer is the only thing in the map worth anything: the browser has
+		// already gone and produced it, and the await about to be called finds it
+		// waiting. Dropping that to make room made the caller wait out its whole
+		// timeout to be told nobody answered, for work that had been done.
+		const queue = createRequestQueue({ maxPending: 2 });
+		const answered = queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+		queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+		queue.settle(answered.id, { findings: ['one'] });
+
+		queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+
+		expect(await queue.await(answered.id, 10)).toEqual({ findings: ['one'] });
+	});
+
+	it('still drops the oldest when every entry it holds is already answered', async () => {
+		// The cap has to mean something: preferring an unanswered entry cannot turn
+		// into never evicting at all when there is no unanswered entry to prefer.
+		const queue = createRequestQueue({ maxPending: 2 });
+		const first = queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+		const second = queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+		queue.settle(first.id, { findings: ['one'] });
+		queue.settle(second.id, { findings: ['two'] });
+
+		queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+
+		expect(await queue.await(first.id, 10)).toBeNull();
+		expect(await queue.await(second.id, 10)).toEqual({ findings: ['two'] });
+	});
+
 	it('wakes an already-registered waiter immediately when its entry gets evicted', async () => {
 		const queue = createRequestQueue({ maxPending: 1 });
 		const { id: first } = queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });

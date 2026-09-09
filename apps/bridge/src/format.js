@@ -67,7 +67,11 @@ export const formatComments = (comments) => comments.map(formatComment).join('\n
 export const formatFinding = (finding) => {
 	const head = formatHead(finding.location?.preview, finding.location);
 	const qualifier = finding.severity ? ` ${finding.severity}` : '';
-	return `${head}\n  ${finding.kind}${qualifier} — ${finding.title}`;
+	const lines = [head, `  ${finding.kind}${qualifier} — ${finding.title}`];
+	// The half that says what to do about it, which `toAgentFinding` has always
+	// put on the wire and no renderer on either side ever read.
+	if (finding.detail) lines.push(`  detail — ${finding.detail}`);
+	return lines.join('\n');
 };
 
 export const formatFindings = (findings) => findings.map(formatFinding).join('\n');

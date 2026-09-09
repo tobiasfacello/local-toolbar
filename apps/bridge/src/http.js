@@ -36,14 +36,56 @@ const readJson = (request) =>
 	});
 
 /**
+ * Hosts a dev server is actually reached on, in four groups.
+ *
+ * Only the first two were here, and `localhost` and `127.0.0.1` exactly — which
+ * denied `http://app.localhost:3000`, `http://127.0.0.2:3000`, the LAN address a
+ * developer opens their app on to check it from a phone, and every `/etc/hosts`
+ * alias. Each of those silently killed the whole npm path for anyone using
+ * them: the page is refused, and CORS refusals are not the kind of thing a
+ * developer reads a stack trace for.
+ *
+ * - `*.localhost` is reserved by RFC 6761 and resolvers map it to loopback, so a
+ *   page served from one came from this machine by construction. The extension
+ *   manifest already matched `http://*.localhost/*`; only this did not.
+ * - the whole of `127.0.0.0/8`, not just `.1`, plus `[::1]`.
+ * - the three private IPv4 ranges, for the app opened on the machine's LAN
+ *   address.
+ * - `.test`, `.local` and `.internal`, the TLDs reserved for exactly the
+ *   `/etc/hosts` alias people give a dev server. Reserved is the whole point: no
+ *   one can be served a page from one over the public internet, so the name being
+ *   unguessable to an attacker is not what is being relied on.
+ *
+ * What stays denied is an alias on a publicly registrable TLD — `myapp.dev`,
+ * `app.example.com` pointed at 127.0.0.1 in `/etc/hosts`. An `Origin` alone
+ * cannot separate that from the real site of the same name, and there is nothing
+ * else here to ask. Recorded in `docs/follow-ups.md` rather than guessed at.
+ *
+ * Case-sensitive on purpose: a browser lowercases the host when it builds an
+ * `Origin`, so an uppercase one is not a browser being a browser.
+ */
+const LOOPBACK_HOST = [
+	'localhost',
+	'(?:[a-z0-9-]+\\.)+localhost',
+	'127(?:\\.\\d{1,3}){3}',
+	'\\[::1\\]',
+	'10(?:\\.\\d{1,3}){3}',
+	'192\\.168(?:\\.\\d{1,3}){2}',
+	'172\\.(?:1[6-9]|2\\d|3[01])(?:\\.\\d{1,3}){2}',
+	'(?:[a-z0-9-]+\\.)+(?:test|local|internal)',
+].join('|');
+
+/**
  * A page allowed to talk to this daemon from a browser.
  *
  * `https` as well as `http`: a dev server started with TLS on localhost is still
  * loopback, and refusing it would break the npm path for no gain. What the shape
  * excludes is everything that is not the developer's own machine — including
- * names that merely start with one, like `localhost.evil.example`.
+ * names that merely start with or merely contain one, like
+ * `localhost.evil.example` or `localhost@evil.example`, since the host has to
+ * match whole.
  */
-const LOOPBACK_ORIGIN = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/;
+const LOOPBACK_ORIGIN = new RegExp(`^https?://(?:${LOOPBACK_HOST})(?::\\d+)?$`);
 
 /**
  * Reflects the caller's origin when it is a loopback one, and grants nothing
