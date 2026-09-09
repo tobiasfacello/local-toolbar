@@ -1,8 +1,8 @@
-import { createEffect, onCleanup, type Accessor } from 'solid-js';
+import { createEffect, type Accessor } from 'solid-js';
 import type { Finding, FindingKind } from '../diagnostics/types.js';
 import { element } from './dom.js';
-import { icon } from './icons.js';
 import type { Panel } from './panels-view.js';
+import { createSheet } from './sheet.js';
 
 export interface FindingsPanelSource {
 	panel: Accessor<Panel>;
@@ -57,20 +57,11 @@ const locationText = (finding: Finding): string => {
  * that come with an element and a severity instead of a single page-level card.
  */
 export const createFindingsPanel = (source: FindingsPanelSource, root: ShadowRoot) => {
-	const closeButton = (): HTMLButtonElement => {
-		const button = element('button', 'lt-icon-button');
-		button.type = 'button';
-		button.innerHTML = icon('close');
-		button.setAttribute('aria-label', 'Cerrar');
-		button.addEventListener('click', source.close);
-		return button;
-	};
-
-	const sheet = element('div', 'lt-sheet');
-	sheet.hidden = true;
-	sheet.setAttribute('role', 'dialog');
-	const head = element('div', 'lt-sheet-head');
-	head.append(element('h2', 'lt-sheet-title', 'Hallazgos'), closeButton());
+	const sheet = createSheet(root, {
+		title: 'Hallazgos',
+		visible: () => source.panel() === 'findings',
+		close: source.close,
+	});
 
 	// Reused rather than a class of its own: same vertical list of small notes
 	// the inspect panel already uses for its typography/color rows.
@@ -90,12 +81,7 @@ export const createFindingsPanel = (source: FindingsPanelSource, root: ShadowRoo
 	const issues = element('ul', 'lt-issues');
 	const clean = element('p', 'lt-note', 'Sin problemas: no se encontraron incidencias.');
 
-	sheet.append(head, unavailableList, tabs, issues, clean);
-	root.append(sheet);
-
-	createEffect(() => {
-		sheet.hidden = source.panel() !== 'findings';
-	});
+	sheet.append(unavailableList, tabs, issues, clean);
 
 	createEffect(() => {
 		for (const tab of TABS) {
@@ -156,9 +142,5 @@ export const createFindingsPanel = (source: FindingsPanelSource, root: ShadowRoo
 			});
 			issues.append(row);
 		}
-	});
-
-	onCleanup(() => {
-		sheet.remove();
 	});
 };

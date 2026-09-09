@@ -2,7 +2,7 @@ import { createEffect, onCleanup, type Accessor } from 'solid-js';
 import type { Finding } from '../diagnostics/types.js';
 import type { OpenGraphCard } from '../diagnostics/open-graph.js';
 import { element } from './dom.js';
-import { icon } from './icons.js';
+import { createSheet } from './sheet.js';
 
 /** Which sheet is on screen. Only one at a time: they are all modal. */
 export type Panel = 'none' | 'open-graph' | 'palette' | 'inspect' | 'findings';
@@ -26,21 +26,12 @@ const hostOf = (card: OpenGraphCard): string => {
 };
 
 export const createPanelsView = (source: PanelsSource, root: ShadowRoot) => {
-	const closeButton = (): HTMLButtonElement => {
-		const button = element('button', 'lt-icon-button');
-		button.type = 'button';
-		button.innerHTML = icon('close');
-		button.setAttribute('aria-label', 'Cerrar');
-		button.addEventListener('click', source.close);
-		return button;
-	};
-
 	// ------------------------------------------------------------ open graph
-	const openGraph = element('div', 'lt-sheet');
-	openGraph.hidden = true;
-	openGraph.setAttribute('role', 'dialog');
-	const ogHead = element('div', 'lt-sheet-head');
-	ogHead.append(element('h2', 'lt-sheet-title', 'Open Graph'), closeButton());
+	const openGraph = createSheet(root, {
+		title: 'Open Graph',
+		visible: () => source.panel() === 'open-graph',
+		close: source.close,
+	});
 
 	const card = element('div', 'lt-og');
 	const image = element('img', 'lt-og-image');
@@ -53,18 +44,14 @@ export const createPanelsView = (source: PanelsSource, root: ShadowRoot) => {
 
 	const issues = element('ul', 'lt-issues');
 	const clean = element('p', 'lt-note', 'Sin problemas: la tarjeta está completa.');
-	openGraph.append(ogHead, card, issues, clean);
+	openGraph.append(card, issues, clean);
 
 	// ----------------------------------------------------------------- toast
 	const toast = element('div', 'lt-toast');
 	toast.hidden = true;
 
-	root.append(openGraph, toast);
-
-	createEffect(() => {
-		const panel = source.panel();
-		openGraph.hidden = panel !== 'open-graph';
-	});
+	// After the sheet, which `createSheet` has already put in the root.
+	root.append(toast);
 
 	createEffect(() => {
 		if (source.panel() !== 'open-graph') return;
@@ -111,7 +98,6 @@ export const createPanelsView = (source: PanelsSource, root: ShadowRoot) => {
 	});
 
 	onCleanup(() => {
-		openGraph.remove();
 		toast.remove();
 	});
 };

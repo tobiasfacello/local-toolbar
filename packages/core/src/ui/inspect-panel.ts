@@ -1,10 +1,10 @@
-import { createEffect, onCleanup, type Accessor } from 'solid-js';
+import { createEffect, type Accessor } from 'solid-js';
 import type { ColorReading } from '../measure/color.js';
 import type { BoxModel, EdgeSizes } from '../measure/types.js';
 import type { Typography, TypographyValue } from '../measure/typography.js';
 import { element } from './dom.js';
-import { icon } from './icons.js';
 import type { Panel } from './panels-view.js';
+import { createSheet } from './sheet.js';
 
 /** One read of each instrument, for one element — what pressing `T` hands the panel. */
 export interface InspectReading {
@@ -38,20 +38,11 @@ const WCAG_AA = 4.5;
 const WCAG_AAA = 7;
 
 export const createInspectPanel = (source: InspectSource, root: ShadowRoot) => {
-	const closeButton = (): HTMLButtonElement => {
-		const button = element('button', 'lt-icon-button');
-		button.type = 'button';
-		button.innerHTML = icon('close');
-		button.setAttribute('aria-label', 'Cerrar');
-		button.addEventListener('click', source.close);
-		return button;
-	};
-
-	const sheet = element('div', 'lt-sheet');
-	sheet.hidden = true;
-	sheet.setAttribute('role', 'dialog');
-	const head = element('div', 'lt-sheet-head');
-	head.append(element('h2', 'lt-sheet-title', 'Inspección'), closeButton());
+	const sheet = createSheet(root, {
+		title: 'Inspección',
+		visible: () => source.panel() === 'inspect',
+		close: source.close,
+	});
 
 	// ------------------------------------------------------------------ size
 	const sizeGroup = element('section', 'lt-inspect-group');
@@ -70,8 +61,7 @@ export const createInspectPanel = (source: InspectSource, root: ShadowRoot) => {
 	const colorRows = element('div', 'lt-inspect-rows');
 	colorGroup.append(element('h3', 'lt-inspect-heading', 'Color'), colorRows);
 
-	sheet.append(head, sizeGroup, typeGroup, colorGroup);
-	root.append(sheet);
+	sheet.append(sizeGroup, typeGroup, colorGroup);
 
 	/**
 	 * A row that already resolved to a token (`via`) says so quietly — it is
@@ -107,10 +97,6 @@ export const createInspectPanel = (source: InspectSource, root: ShadowRoot) => {
 		);
 		return row;
 	};
-
-	createEffect(() => {
-		sheet.hidden = source.panel() !== 'inspect';
-	});
 
 	createEffect(() => {
 		if (source.panel() !== 'inspect') return;
@@ -149,9 +135,5 @@ export const createInspectPanel = (source: InspectSource, root: ShadowRoot) => {
 			colorRow('Fondo', color.background),
 			contrastRow,
 		);
-	});
-
-	onCleanup(() => {
-		sheet.remove();
 	});
 };
