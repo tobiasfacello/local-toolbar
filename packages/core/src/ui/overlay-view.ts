@@ -4,6 +4,7 @@ import { readBoxModel } from '../measure/box-model.js';
 import { relate } from '../measure/distance.js';
 import type { Rect } from '../measure/types.js';
 import type { Store } from '../store.js';
+import { createCanvasLayer } from './canvas-layer.js';
 import { drawHighlight } from './draw.js';
 import { drawBoxModel, drawGap, drawXray } from './measure-view.js';
 
@@ -34,9 +35,6 @@ export const createOverlayView = (
 	root: ShadowRoot,
 	handlers: OverlayHandlers,
 ) => {
-	const canvas = document.createElement('canvas');
-	canvas.className = 'lt-canvas';
-
 	const label = document.createElement('div');
 	label.className = 'lt-label';
 	const labelName = document.createElement('span');
@@ -58,33 +56,7 @@ export const createOverlayView = (
 	clearButton.addEventListener('click', handlers.onClear);
 	toolbar.append(count, copyButton, clearButton);
 
-	root.append(canvas, label, toolbar);
-
-	/**
-	 * getContext can throw outright, not just return null — jsdom does, and so do
-	 * browsers that have exhausted their canvas context budget on a heavy page.
-	 * The overlay degrades to no highlight rather than taking the host down.
-	 */
-	const context2d = (): CanvasRenderingContext2D | null => {
-		try {
-			return canvas.getContext('2d');
-		} catch {
-			return null;
-		}
-	};
-
-	const paint = () => {
-		const ctx = context2d();
-		if (!ctx) return;
-
-		const ratio = window.devicePixelRatio || 1;
-		canvas.width = window.innerWidth * ratio;
-		canvas.height = window.innerHeight * ratio;
-		canvas.style.width = `${window.innerWidth}px`;
-		canvas.style.height = `${window.innerHeight}px`;
-		ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-		ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-
+	const paint = (ctx: CanvasRenderingContext2D) => {
 		// The whole page's structure first, everything else on top of it: x-ray
 		// is the base layer this overlay's own picks still need to stand out
 		// against.
@@ -124,7 +96,13 @@ export const createOverlayView = (
 		if (dragRect) drawHighlight(ctx, new DOMRect(dragRect.x, dragRect.y, dragRect.width, dragRect.height), 0);
 	};
 
-	const schedulePaint = () => requestAnimationFrame(paint);
+	// The canvas joins the root here, ahead of the label and toolbar that draw
+	// over it — and ahead of the guides and rulers layers `bootstrap.ts` mounts
+	// after this view. Scroll repaints because a highlighted element's rect moves
+	// under a fixed viewport, which is not true of the other two layers.
+	const schedulePaint = createCanvasLayer(root, paint, { repaintOnScroll: true });
+
+	root.append(label, toolbar);
 
 	createEffect(() => {
 		store.hovered();
@@ -172,15 +150,9 @@ export const createOverlayView = (
 		count.textContent = `${picked} selected`;
 	});
 
-	// Bounds change on scroll and resize without the hover changing at all.
-	window.addEventListener('scroll', schedulePaint, { passive: true, capture: true });
-	window.addEventListener('resize', schedulePaint, { passive: true });
 	onCleanup(() => {
-		window.removeEventListener('scroll', schedulePaint, { capture: true });
-		window.removeEventListener('resize', schedulePaint);
 		copyButton.removeEventListener('click', handlers.onCopy);
 		clearButton.removeEventListener('click', handlers.onClear);
-		canvas.remove();
 		label.remove();
 		toolbar.remove();
 	});

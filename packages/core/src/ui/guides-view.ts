@@ -1,6 +1,7 @@
 import { HALO_DARK, scale, SELECTION } from '@local-toolbar/tokens';
-import { createEffect, onCleanup, type Accessor } from 'solid-js';
+import { createEffect, type Accessor } from 'solid-js';
 import type { Guide } from '../measure/guides.js';
+import { createCanvasLayer } from './canvas-layer.js';
 
 /**
  * Half of mesurer's `GUIDE_HITBOX_SIZE` (14): the distance within which a
@@ -114,54 +115,13 @@ export interface GuidesSource {
  * about it changes on scroll, so this view has no reason to listen for one.
  */
 export const createGuidesView = (source: GuidesSource, root: ShadowRoot): void => {
-	const canvas = document.createElement('canvas');
-	canvas.className = 'lt-canvas';
-	root.append(canvas);
-
-	/**
-	 * getContext can throw outright, not just return null — see
-	 * `overlay-view.ts`'s identical guard for why the overlay degrades to no
-	 * guides rather than taking the host page down with it.
-	 */
-	const context2d = (): CanvasRenderingContext2D | null => {
-		try {
-			return canvas.getContext('2d');
-		} catch {
-			return null;
-		}
-	};
-
-	const paint = (): void => {
-		const ctx = context2d();
-		if (!ctx) return;
-
-		const ratio = window.devicePixelRatio || 1;
-		canvas.width = window.innerWidth * ratio;
-		canvas.height = window.innerHeight * ratio;
-		canvas.style.width = `${window.innerWidth}px`;
-		canvas.style.height = `${window.innerHeight}px`;
-		ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-		ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-
-		drawGuides(ctx, source.guides(), new Set(source.selectedGuideIds()), {
-			width: window.innerWidth,
-			height: window.innerHeight,
-		});
-	};
-
-	const schedulePaint = (): void => {
-		requestAnimationFrame(paint);
-	};
+	const schedulePaint = createCanvasLayer(root, (ctx, view) => {
+		drawGuides(ctx, source.guides(), new Set(source.selectedGuideIds()), view);
+	});
 
 	createEffect(() => {
 		source.guides();
 		source.selectedGuideIds();
 		schedulePaint();
-	});
-
-	window.addEventListener('resize', schedulePaint, { passive: true });
-	onCleanup(() => {
-		window.removeEventListener('resize', schedulePaint);
-		canvas.remove();
 	});
 };

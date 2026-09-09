@@ -1,5 +1,6 @@
 import { HALO_LIGHT, scale } from '@local-toolbar/tokens';
-import { createEffect, onCleanup, type Accessor } from 'solid-js';
+import { createEffect, type Accessor } from 'solid-js';
+import { createCanvasLayer } from './canvas-layer.js';
 
 /**
  * Distance between ticks, and between labels.
@@ -97,51 +98,15 @@ export interface RulersSource {
  * scroll — only a resize (or the toggle itself) is worth repainting for.
  */
 export const createRulersView = (source: RulersSource, root: ShadowRoot): void => {
-	const canvas = document.createElement('canvas');
-	canvas.className = 'lt-canvas';
-	root.append(canvas);
-
-	/**
-	 * getContext can throw outright, not just return null — see
-	 * `overlay-view.ts`'s identical guard for why the overlay degrades to no
-	 * rulers rather than taking the host page down with it.
-	 */
-	const context2d = (): CanvasRenderingContext2D | null => {
-		try {
-			return canvas.getContext('2d');
-		} catch {
-			return null;
-		}
-	};
-
-	const paint = (): void => {
-		const ctx = context2d();
-		if (!ctx) return;
-
-		const ratio = window.devicePixelRatio || 1;
-		canvas.width = window.innerWidth * ratio;
-		canvas.height = window.innerHeight * ratio;
-		canvas.style.width = `${window.innerWidth}px`;
-		canvas.style.height = `${window.innerHeight}px`;
-		ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-		ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-
+	const schedulePaint = createCanvasLayer(root, (ctx, view) => {
+		// Toggled off still paints: the layer clears itself before calling this,
+		// so returning here is what erases the bands the last paint left behind.
 		if (!source.rulers()) return;
-		drawRulers(ctx, { width: window.innerWidth, height: window.innerHeight });
-	};
-
-	const schedulePaint = (): void => {
-		requestAnimationFrame(paint);
-	};
+		drawRulers(ctx, view);
+	});
 
 	createEffect(() => {
 		source.rulers();
 		schedulePaint();
-	});
-
-	window.addEventListener('resize', schedulePaint, { passive: true });
-	onCleanup(() => {
-		window.removeEventListener('resize', schedulePaint);
-		canvas.remove();
 	});
 };
