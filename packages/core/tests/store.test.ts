@@ -258,5 +258,32 @@ describe('createStore', () => {
 				dispose();
 			});
 		});
+
+		it('is mutually exclusive with guiding: arming either disarms the other', () => {
+			// Both claim the next pointerdown on the page, so with both armed one
+			// drag placed a guide and copied a screenshot — and the trailing click
+			// matched the guiding branch first, leaving region capture's pending-click
+			// flag set to eat the next ordinary click.
+			createRoot((dispose) => {
+				const store = createStore();
+				store.setActive(true);
+
+				store.setGuiding(true);
+				store.setCapturingRegion(true);
+				expect(store.guiding()).toBe(false);
+				expect(store.capturingRegion()).toBe(true);
+
+				store.setGuiding(true);
+				expect(store.capturingRegion()).toBe(false);
+				expect(store.guiding()).toBe(true);
+
+				// Only arming crosses over. Disarming one must leave the other alone —
+				// otherwise `setActive(false)`'s cascade, which turns both off in a row,
+				// would flip the second one back on.
+				store.setCapturingRegion(false);
+				expect(store.guiding()).toBe(true);
+				dispose();
+			});
+		});
 	});
 });

@@ -19,7 +19,7 @@ export const createStore = () => {
 	const [comparing, setComparing] = createSignal<Element | null>(null);
 	// Whether `G` is placing/moving guides right now. The guides themselves
 	// outlive this — turning the mode off leaves what was already drawn.
-	const [guiding, setGuiding] = createSignal(false);
+	const [guiding, setGuidingSignal] = createSignal(false);
 	const [guides, setGuides] = createSignal<Guide[]>([]);
 	const [selectedGuideIds, setSelectedGuideIds] = createSignal<string[]>([]);
 	// `R`: the pixel rulers along the top and left edges. Nothing to keep across
@@ -32,7 +32,32 @@ export const createStore = () => {
 	// `S`: whether the next drag on the page defines a region to screenshot.
 	// One-shot rather than a placed thing like a guide — a completed or
 	// abandoned drag turns this back off on its own (see bootstrap.ts).
-	const [capturingRegion, setCapturingRegion] = createSignal(false);
+	const [capturingRegion, setCapturingRegionSignal] = createSignal(false);
+
+	/**
+	 * Guiding and region capture are the same gesture read two ways, so arming
+	 * either one disarms the other.
+	 *
+	 * Both claim the next pointerdown on the page. Independent setters let `G`
+	 * then `S` arm both at once, and one drag then placed a guide *and* copied a
+	 * screenshot — with the trailing click matching the guiding branch of
+	 * `onClick` before the region one, so region capture's pending-click flag was
+	 * never cleared and the next ordinary click anywhere on the page vanished.
+	 * Exclusivity belongs here rather than in each caller: the store is what both
+	 * the keyboard and the palette go through.
+	 *
+	 * Only the arming direction crosses over. `setActive(false)`'s cascade turns
+	 * both off, and a disarm has nothing to disarm.
+	 */
+	const setGuiding = (value: boolean) => {
+		setGuidingSignal(value);
+		if (value) setCapturingRegionSignal(false);
+	};
+
+	const setCapturingRegion = (value: boolean) => {
+		setCapturingRegionSignal(value);
+		if (value) setGuidingSignal(false);
+	};
 
 	const clearSelection = () => setSelection([]);
 

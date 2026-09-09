@@ -392,6 +392,20 @@ const mountUi = (options: MountOptions): (() => void) => {
 	});
 
 	/**
+	 * Drops a guide gesture the platform took away, without finishing it.
+	 *
+	 * Same reasoning `ui/pill-view.ts`'s own `pointercancel` handler gives for not
+	 * routing through `pointerup`: a cancel is the platform interrupting the
+	 * gesture — a touch turning into a scroll, a pen leaving range — not the user
+	 * ending it where the pointer happens to be, so the coordinates it reports are
+	 * nobody's choice. Without this, `guideDrag` survived the interruption and
+	 * every later `pointermove` kept dragging a guide with no button held.
+	 */
+	const onGuidePointerCancel = guard(() => {
+		resetGuideDrag();
+	});
+
+	/**
 	 * Builds the alignment report for the first selected guide and copies it.
 	 *
 	 * `elementsAlong` narrows the whole page down to the handful of elements
@@ -533,6 +547,19 @@ const mountUi = (options: MountOptions): (() => void) => {
 		store.setCapturingRegion(false);
 		if (rect.width < REGION_DRAG_THRESHOLD || rect.height < REGION_DRAG_THRESHOLD) return;
 		void captureRegionAction(rect);
+	});
+
+	/**
+	 * Abandons a capture the platform interrupted, rather than completing it.
+	 *
+	 * `abandonRegionCapture`, not the pointerup path: a cancel reports coordinates
+	 * nobody chose (see `onGuidePointerCancel`, and `pill-view.ts` before it), so
+	 * copying whatever rect they describe would be worse than copying nothing. It
+	 * is the same shape as the `blur` case — no pointerup and therefore no click
+	 * is coming, so nothing may be left pending for `onClick`.
+	 */
+	const onRegionPointerCancel = guard(() => {
+		abandonRegionCapture();
 	});
 
 	// -------------------------------------------------------------------- x-ray
@@ -923,14 +950,31 @@ const mountUi = (options: MountOptions): (() => void) => {
 		toggleXray: (): void => {
 			store.setXray(!store.xray());
 		},
+		/**
+		 * Both mode toggles also clear the *other* mode's in-flight gesture.
+		 *
+		 * The store makes the two exclusive (see `setGuiding` there), but a gesture
+		 * already under way keeps state the store cannot see — `guideOrigin` and
+		 * `guideDrag` here, `regionOrigin` and `regionClickPending` over in
+		 * `abandonRegionCapture`. Arming one mode while the other has a pointer down
+		 * would otherwise leave that half live: a `guideDrag` nothing turns off
+		 * keeps moving a guide on every later pointermove.
+		 */
 		toggleGuiding: (): void => {
-			store.setGuiding(!store.guiding());
+			const next = !store.guiding();
+			store.setGuiding(next);
+			if (next) abandonRegionCapture();
+			else resetGuideDrag();
 		},
 		clearGuides: (): void => {
 			store.removeGuides(store.selectedGuideIds());
 		},
+		/** Mirror of `toggleGuiding` above, including why it touches the other mode. */
 		toggleCaptureRegion: (): void => {
-			store.setCapturingRegion(!store.capturingRegion());
+			const next = !store.capturingRegion();
+			store.setCapturingRegion(next);
+			if (next) resetGuideDrag();
+			else abandonRegionCapture();
 		},
 		toggleComments: (): void => {
 			if (session.mode() === 'off') {
@@ -1289,17 +1333,22 @@ const mountUi = (options: MountOptions): (() => void) => {
 		// otherwise read as a click on the page underneath it.
 		if (event.composedPath().includes(host)) return;
 
-		// `onGuidePointerDown`/`onGuidePointerUp` already handled this gesture —
-		// placing, moving or selecting a guide — so the click that necessarily
-		// follows a pointer press-release must not also select or open whatever
-		// page element happened to be underneath it.
-		if (store.guiding()) return;
-
-		// Same reasoning, for the region-capture drag — but `capturingRegion`
-		// itself cannot be the check: unlike guiding it is already off again by
-		// the time this click fires (see `regionClickPending`'s own comment).
-		if (regionClickPending) {
+		// The guide and region pointer handlers already consumed this gesture, so
+		// the click that necessarily follows a press-release must not reach the
+		// page — a bare `return` left it to travel on, and placing a guide over an
+		// `<a href>` navigated away and took every guide with it (the `setActive`
+		// cascade clears them). `preventDefault()` on pointerdown does not suppress
+		// the click, which is the whole reason `regionClickPending` exists.
+		//
+		// The flag is cleared before either mode is consulted rather than inside
+		// its own branch: `capturingRegion` is already off again by the time this
+		// click fires (see `regionClickPending`'s own comment), so a guiding check
+		// that ran first would leave the flag set to swallow a later, unrelated
+		// click.
+		if (store.guiding() || regionClickPending) {
 			regionClickPending = false;
+			event.preventDefault();
+			event.stopPropagation();
 			return;
 		}
 
@@ -1370,15 +1419,23 @@ const mountUi = (options: MountOptions): (() => void) => {
 	// and without this the overlay is stuck showing a distance forever.
 	window.addEventListener('blur', clearComparing);
 	document.addEventListener('click', onClick, { capture: true });
-	document.addEventListener('pointerdown', onGuidePointerDown);
-	document.addEventListener('pointermove', onGuidePointerMove);
-	document.addEventListener('pointerup', onGuidePointerUp);
+	// Capture, like `onClick` above: the two halves of one gesture have to run on
+	// the same phase. Bubble-phase listeners here meant a host app that calls
+	// `stopPropagation()` on pointerup — drag-and-drop libraries, modal overlays,
+	// canvas editors all do — never let `onRegionPointerUp` run, leaving the drag
+	// rect painted, the mode armed and a click pending with no gesture left that
+	// could clear any of it.
+	document.addEventListener('pointerdown', onGuidePointerDown, { capture: true });
+	document.addEventListener('pointermove', onGuidePointerMove, { capture: true });
+	document.addEventListener('pointerup', onGuidePointerUp, { capture: true });
+	document.addEventListener('pointercancel', onGuidePointerCancel, { capture: true });
 	// Same reasoning as `clearComparing`'s: a drag interrupted by losing window
 	// focus otherwise never sees the `pointerup` that would end it.
 	window.addEventListener('blur', resetGuideDrag);
-	document.addEventListener('pointerdown', onRegionPointerDown);
-	document.addEventListener('pointermove', onRegionPointerMove);
-	document.addEventListener('pointerup', onRegionPointerUp);
+	document.addEventListener('pointerdown', onRegionPointerDown, { capture: true });
+	document.addEventListener('pointermove', onRegionPointerMove, { capture: true });
+	document.addEventListener('pointerup', onRegionPointerUp, { capture: true });
+	document.addEventListener('pointercancel', onRegionPointerCancel, { capture: true });
 	// Unlike the guide drag's own blur listener, this cannot be `resetRegionDrag`
 	// alone: a capture drag interrupted by losing window focus never sees the
 	// `pointerup` that would otherwise disarm `capturingRegion` and clear
@@ -1531,13 +1588,15 @@ const mountUi = (options: MountOptions): (() => void) => {
 		document.removeEventListener('keyup', onAltKeyUp);
 		window.removeEventListener('blur', clearComparing);
 		document.removeEventListener('click', onClick, { capture: true });
-		document.removeEventListener('pointerdown', onGuidePointerDown);
-		document.removeEventListener('pointermove', onGuidePointerMove);
-		document.removeEventListener('pointerup', onGuidePointerUp);
+		document.removeEventListener('pointerdown', onGuidePointerDown, { capture: true });
+		document.removeEventListener('pointermove', onGuidePointerMove, { capture: true });
+		document.removeEventListener('pointerup', onGuidePointerUp, { capture: true });
+		document.removeEventListener('pointercancel', onGuidePointerCancel, { capture: true });
 		window.removeEventListener('blur', resetGuideDrag);
-		document.removeEventListener('pointerdown', onRegionPointerDown);
-		document.removeEventListener('pointermove', onRegionPointerMove);
-		document.removeEventListener('pointerup', onRegionPointerUp);
+		document.removeEventListener('pointerdown', onRegionPointerDown, { capture: true });
+		document.removeEventListener('pointermove', onRegionPointerMove, { capture: true });
+		document.removeEventListener('pointerup', onRegionPointerUp, { capture: true });
+		document.removeEventListener('pointercancel', onRegionPointerCancel, { capture: true });
 		window.removeEventListener('blur', abandonRegionCapture);
 		resolver.cancel();
 		freeze.release();

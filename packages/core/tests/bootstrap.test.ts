@@ -652,6 +652,101 @@ describe('mountOverlay', () => {
 		expect(writeText).toHaveBeenCalledWith(expect.stringContaining('1 elemento alinea'));
 	});
 
+	it('does not let the click that places a guide reach the page', () => {
+		// The gesture's own click used to travel on: the overlay canvases are
+		// `pointer-events: none`, so a click at the guide's position targets the
+		// page element underneath. Place a guide over a link and the page
+		// navigated — taking every guide with it, since `setActive`'s cascade
+		// clears them on the next load.
+		mount();
+		press('a', { altKey: true });
+		press('g');
+
+		const link = document.createElement('a');
+		link.href = '/logout';
+		const onClick = vi.fn();
+		link.addEventListener('click', onClick);
+		document.body.append(link);
+
+		document.dispatchEvent(pointer('pointerdown', 400, 100));
+		document.dispatchEvent(pointer('pointerup', 400, 100));
+		const click = new MouseEvent('click', {
+			clientX: 400,
+			clientY: 100,
+			bubbles: true,
+			cancelable: true,
+		});
+		link.dispatchEvent(click);
+
+		expect(click.defaultPrevented).toBe(true);
+		expect(onClick).not.toHaveBeenCalled();
+	});
+
+	it('arms guiding and region capture one at a time, and leaves no click pending when it switches', () => {
+		// Independent setters let G then S arm both, so one drag placed a guide
+		// *and* copied a screenshot. Worse, the trailing click matched the guiding
+		// branch of `onClick` before the region one, so `regionClickPending` was
+		// never cleared and every later click was swallowed by that stale flag
+		// instead of reaching what it was aimed at.
+		openShadow();
+		mount();
+		const host = document.querySelector('[data-local-toolbar]') as HTMLElement;
+		const shadow = host.shadowRoot as ShadowRoot;
+		const primary = shadow.querySelector('.lt-pill-primary') as HTMLElement;
+
+		press('a', { altKey: true });
+		press('g');
+		const guiding = primary.getAttribute('aria-label');
+		press('s');
+		// The pill is what reports the mode, and `activeMode` reads guiding: arming
+		// a capture has to take guiding back off, not sit alongside it.
+		expect(primary.getAttribute('aria-label')).not.toBe(guiding);
+
+		document.dispatchEvent(pointer('pointerdown', 10, 10));
+		document.dispatchEvent(pointer('pointermove', 90, 90));
+		document.dispatchEvent(pointer('pointerup', 90, 90));
+
+		const clickAt = (x: number): MouseEvent => {
+			const event = new MouseEvent('click', {
+				clientX: x,
+				clientY: 90,
+				bubbles: true,
+				cancelable: true,
+			});
+			document.dispatchEvent(event);
+			return event;
+		};
+
+		// The drag's own trailing click is suppressed, and the flag that suppresses
+		// it is cleared on the way through — so the next, unrelated click reaches
+		// the inspector, which claims it. Left set, that flag ate this one too.
+		expect(clickAt(90).defaultPrevented).toBe(true);
+		expect(clickAt(200).defaultPrevented).toBe(true);
+	});
+
+	it('drops a guide drag the platform cancels instead of dragging on with no button held', () => {
+		// A touch that turns into a scroll, or a pen leaving range, sends
+		// `pointercancel` and never a `pointerup`. `guideDrag` survived it, so
+		// every later pointermove kept moving the guide — the same failure
+		// `pill-view.ts` already has its own `pointercancel` handler for.
+		mount();
+		press('a', { altKey: true });
+		press('g');
+
+		document.dispatchEvent(pointer('pointerdown', 240, 100));
+		document.dispatchEvent(pointer('pointerup', 240, 100));
+		// Grab the guide just placed, then have the platform take the gesture away.
+		document.dispatchEvent(pointer('pointerdown', 240, 100));
+		document.dispatchEvent(pointer('pointercancel', 240, 100));
+		document.dispatchEvent(pointer('pointermove', 500, 100));
+
+		// The guide is still where it was placed: a move that dragged it would put
+		// it at 500, and the click that selects it keys off its position.
+		document.dispatchEvent(pointer('pointerdown', 240, 100));
+		document.dispatchEvent(pointer('pointerup', 240, 100));
+		expect(backspace().defaultPrevented).toBe(true);
+	});
+
 	it('claims S only once the inspector is on, like R and X', () => {
 		mount();
 		const s = new KeyboardEvent('keydown', { key: 's', cancelable: true });
@@ -755,6 +850,11 @@ describe('mountOverlay', () => {
 		// where the click that follows a pointer drag cannot be told apart from
 		// an ordinary one by the store alone. Losing this guard would make S
 		// silently also act like a plain inspector click on every capture.
+		//
+		// The inspector is turned back off before the click on purpose: `onClick`'s
+		// own inspector branch bails on `!store.active()`, so a prevented click
+		// here can only have come from the `regionClickPending` branch. That is
+		// what makes this a test of the guard rather than of its neighbour.
 		mount();
 		press('a', { altKey: true });
 		press('s');
@@ -762,19 +862,26 @@ describe('mountOverlay', () => {
 		document.dispatchEvent(pointer('pointerdown', 10, 10));
 		document.dispatchEvent(pointer('pointermove', 90, 90));
 		document.dispatchEvent(pointer('pointerup', 90, 90));
+		press('a', { altKey: true });
 
+		const target = document.createElement('a');
+		const onClick = vi.fn();
+		target.addEventListener('click', onClick);
+		document.body.append(target);
 		const click = new MouseEvent('click', {
 			clientX: 90,
 			clientY: 90,
 			bubbles: true,
 			cancelable: true,
 		});
-		document.dispatchEvent(click);
+		target.dispatchEvent(click);
 
-		// `onClick` calls preventDefault unconditionally once past the
-		// `store.active()` gate for anything it actually handles — a click this
-		// guard let through would set this, suppressed one never does.
-		expect(click.defaultPrevented).toBe(false);
+		// Suppressing the click means both halves: the default action cancelled, so
+		// a link under the pointer does not navigate, and propagation stopped, so
+		// the page's own handler never runs. A bare `return` did neither — it only
+		// stopped *us* from acting on the click, and let it continue to the page.
+		expect(click.defaultPrevented).toBe(true);
+		expect(onClick).not.toHaveBeenCalled();
 	});
 
 	it('does not strand a region capture when Escape closes the inspector mid-drag', () => {
