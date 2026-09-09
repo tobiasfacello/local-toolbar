@@ -69,8 +69,11 @@ export const formatFinding = (finding) => {
 	const qualifier = finding.severity ? ` ${finding.severity}` : '';
 	const lines = [head, `  ${finding.kind}${qualifier} — ${finding.title}`];
 	// The half that says what to do about it, which `toAgentFinding` has always
-	// put on the wire and no renderer on either side ever read.
-	if (finding.detail) lines.push(`  detail — ${finding.detail}`);
+	// put on the wire and no renderer on either side ever read. Indented through
+	// its continuation lines like a comment body: axe's detail carries a newline
+	// before the guideline link, and an unindented second line reads as the start
+	// of the next finding.
+	if (finding.detail) lines.push(`  detail — ${String(finding.detail).split('\n').join('\n  ')}`);
 	return lines.join('\n');
 };
 

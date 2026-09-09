@@ -23,7 +23,13 @@ describe('executeRequest', () => {
 		const result = await executeRequest({ id: '1', kind: 'audit', params: {} }, { runAudit });
 
 		expect(runAudit).toHaveBeenCalled();
-		expect(result).toEqual({ findings: [{ id: 'a11y:one', title: 'algo' }] });
+		// The page rides on every answer: requests are claimed per origin, so with two
+		// routes open the answer came from whichever tab polled first and nothing in it
+		// said which.
+		expect(result).toEqual({
+			findings: [{ id: 'a11y:one', title: 'algo' }],
+			page: location.href,
+		});
 	});
 
 	it('reports a selector that matches nothing rather than throwing', async () => {
@@ -32,7 +38,7 @@ describe('executeRequest', () => {
 			{ runAudit: vi.fn() },
 		);
 
-		expect(result).toEqual({ error: 'Ningún elemento coincide con .nope' });
+		expect(result).toEqual({ error: 'Ningún elemento coincide con .nope', page: location.href });
 	});
 
 	it('refuses a kind it does not know', async () => {
@@ -89,7 +95,7 @@ describe('inspecting an element', () => {
 			{ runAudit: vi.fn() },
 		);
 
-		expect(result).toEqual({ error: 'Falta el selector.' });
+		expect(result).toEqual({ error: 'Falta el selector.', page: location.href });
 	});
 
 	it('reports an invalid selector rather than letting querySelector throw', async () => {
@@ -98,7 +104,7 @@ describe('inspecting an element', () => {
 			{ runAudit: vi.fn() },
 		);
 
-		expect(result).toEqual({ error: 'Selector inválido: :::not-a-selector' });
+		expect(result).toEqual({ error: 'Selector inválido: :::not-a-selector', page: location.href });
 	});
 });
 
@@ -123,7 +129,7 @@ describe('measuring the gap between two elements', () => {
 			{ runAudit: vi.fn() },
 		);
 
-		expect(result).toEqual({ error: 'Ningún elemento coincide con .nope' });
+		expect(result).toEqual({ error: 'Ningún elemento coincide con .nope', page: location.href });
 	});
 
 	it('names the second selector, not the first, when it is the one that fails', async () => {
@@ -134,7 +140,7 @@ describe('measuring the gap between two elements', () => {
 			{ runAudit: vi.fn() },
 		);
 
-		expect(result).toEqual({ error: 'Ningún elemento coincide con .nope' });
+		expect(result).toEqual({ error: 'Ningún elemento coincide con .nope', page: location.href });
 	});
 });
 
@@ -144,7 +150,7 @@ describe('never rejecting, only answering badly', () => {
 
 		const result = await executeRequest({ id: '1', kind: 'audit', params: {} }, { runAudit });
 
-		expect(result).toEqual({ error: 'axe boom' });
+		expect(result).toEqual({ error: 'axe boom', page: location.href });
 	});
 
 	it('still answers when the location resolver rejects', async () => {
@@ -156,6 +162,6 @@ describe('never rejecting, only answering badly', () => {
 			{ runAudit: vi.fn(), resolveLocation },
 		);
 
-		expect(result).toEqual({ error: 'bippy boom' });
+		expect(result).toEqual({ error: 'bippy boom', page: location.href });
 	});
 });

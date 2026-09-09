@@ -29,6 +29,63 @@ describe('createRequestQueue', () => {
 		expect(queue.claim('http://localhost:3000')).toEqual([]);
 	});
 
+	it('hands a targeted request only to the document it names', async () => {
+		// An origin is not a document. With `/` and `/checkout` both open and both
+		// visible, the request went to whichever tab's 2s timer fired first, which
+		// answered a confident componentName and `file:line` from the wrong route
+		// while `claimed` stopped the right tab from ever seeing it.
+		const queue = createRequestQueue();
+		const { id } = queue.enqueue({
+			origin: 'http://localhost:5173',
+			url: 'http://localhost:5173/checkout',
+			kind: 'inspect',
+			params: {},
+		});
+
+		expect(queue.claim('http://localhost:5173', 'http://localhost:5173/')).toEqual([]);
+		expect(
+			queue.claim('http://localhost:5173', 'http://localhost:5173/checkout?step=2#total'),
+		).toEqual([{ id, kind: 'inspect', params: {} }]);
+	});
+
+	it('ignores a trailing slash, which is not a different route', async () => {
+		const queue = createRequestQueue();
+		const { id } = queue.enqueue({
+			origin: 'http://localhost:5173',
+			url: 'http://localhost:5173/checkout/',
+			kind: 'inspect',
+			params: {},
+		});
+
+		expect(queue.claim('http://localhost:5173', 'http://localhost:5173/checkout')).toEqual([
+			{ id, kind: 'inspect', params: {} },
+		]);
+	});
+
+	it('keeps a targeted request from a poll that names no document at all', async () => {
+		// There is nothing to compare, and handing it out on the strength of that is
+		// the silent mis-answer being closed. An overlay too old to send its URL sees
+		// untargeted work only, which is all it ever saw.
+		const queue = createRequestQueue();
+		queue.enqueue({
+			origin: 'http://localhost:5173',
+			url: 'http://localhost:5173/checkout',
+			kind: 'inspect',
+			params: {},
+		});
+
+		expect(queue.claim('http://localhost:5173')).toEqual([]);
+	});
+
+	it('hands an untargeted request to any document on the origin', async () => {
+		const queue = createRequestQueue();
+		const { id } = queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });
+
+		expect(queue.claim('http://localhost:5173', 'http://localhost:5173/anywhere')).toEqual([
+			{ id, kind: 'audit', params: {} },
+		]);
+	});
+
 	it('resolves the waiter when the browser settles it', async () => {
 		const queue = createRequestQueue();
 		const { id } = queue.enqueue({ origin: 'http://localhost:5173', kind: 'audit', params: {} });

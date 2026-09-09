@@ -76,7 +76,10 @@ export const formatFinding = (finding: Finding): string => {
 		: `[${finding.preview} — no React source available]`;
 	const qualifier = finding.severity ? ` ${finding.severity}` : '';
 	const lines = [location, `  ${finding.kind}${qualifier} — ${finding.title}`];
-	if (finding.detail) lines.push(`  detail — ${finding.detail}`);
+	// Indented through its continuation lines, the way a comment body already is:
+	// axe's own detail carries a newline before the guideline link, and an
+	// unindented second line reads as the start of the next finding.
+	if (finding.detail) lines.push(`  detail — ${finding.detail.split('\n').join('\n  ')}`);
 	return lines.join('\n');
 };
 

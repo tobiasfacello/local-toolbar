@@ -297,7 +297,12 @@ export const createHttpServer = (store, queue = createRequestQueue()) =>
 						reply(400, { error: 'kind is required' });
 						return;
 					}
-					const { id } = queue.enqueue({ origin, kind, params: payload?.params ?? {} });
+					const { id } = queue.enqueue({
+						origin,
+						url: typeof payload?.url === 'string' && payload.url ? payload.url : undefined,
+						kind,
+						params: payload?.params ?? {},
+					});
 					reply(200, { id });
 				})
 				.catch((error) => reply(400, { error: String(error.message ?? error) }));
@@ -314,7 +319,10 @@ export const createHttpServer = (store, queue = createRequestQueue()) =>
 				reply(403, FOREIGN_ORIGIN);
 				return;
 			}
-			reply(200, { requests: queue.claim(origin) });
+			// The document doing the claiming, so a request the agent aimed at one
+			// route is not answered by another tab on the same origin. Optional:
+			// absent, the claim only ever picks up work nobody aimed anywhere.
+			reply(200, { requests: queue.claim(origin, url.searchParams.get('url') ?? undefined) });
 			return;
 		}
 

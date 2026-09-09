@@ -127,33 +127,46 @@ export const executeRequest = async (
 	request: AgentRequest,
 	handlers: RequestHandlers,
 ): Promise<unknown> => {
+	/**
+	 * Every answer says which document produced it.
+	 *
+	 * Requests are claimed per origin, so with `/` and `/checkout` both open and
+	 * both visible the answer came from whichever tab's poll fired first — a
+	 * confident componentName and `file:line` from the wrong route, with nothing in
+	 * it to say so. Naming the document does not by itself decide which tab
+	 * answers, which is what the daemon's own `url` targeting is for; it is what
+	 * turns a silently wrong answer into one the agent can check. On the error
+	 * branches too: which document failed to find the selector is the whole
+	 * question there.
+	 */
+	const from = (answer: object): object => ({ ...answer, page: location.href });
 	try {
 		switch (request.kind) {
 			case 'audit':
-				return { findings: await handlers.runAudit() };
+				return from({ findings: await handlers.runAudit() });
 
 			case 'inspect': {
 				const target = findElement(request.params.selector);
-				if (!target.ok) return { error: target.error };
+				if (!target.ok) return from({ error: target.error });
 				const measurement = await readMeasurement(target.value, handlers.resolveLocation);
-				return { measurement: formatMeasurement(measurement) };
+				return from({ measurement: formatMeasurement(measurement) });
 			}
 
 			case 'measure': {
-				const from = findElement(request.params.selector);
-				if (!from.ok) return { error: from.error };
+				const start = findElement(request.params.selector);
+				if (!start.ok) return from({ error: start.error });
 				const to = findElement(request.params.to);
-				if (!to.ok) return { error: to.error };
-				const measurement = await readMeasurement(from.value, handlers.resolveLocation);
+				if (!to.ok) return from({ error: to.error });
+				const measurement = await readMeasurement(start.value, handlers.resolveLocation);
 				const gap = primaryGap(relate(measurement.box.border, readBoxModel(to.value).border));
 				measurement.relation = gap ? { gap, to: previewElement(to.value) } : null;
-				return { measurement: formatMeasurement(measurement) };
+				return from({ measurement: formatMeasurement(measurement) });
 			}
 
 			default:
-				return { error: `Tipo de solicitud desconocido: ${request.kind}` };
+				return from({ error: `Tipo de solicitud desconocido: ${request.kind}` });
 		}
 	} catch (error) {
-		return { error: error instanceof Error ? error.message : String(error) };
+		return from({ error: error instanceof Error ? error.message : String(error) });
 	}
 };

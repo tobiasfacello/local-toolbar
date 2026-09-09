@@ -26,7 +26,7 @@ const DEFAULT_MAX_PENDING = 500;
  * may simply not be open.
  */
 export const createRequestQueue = ({ maxPending = DEFAULT_MAX_PENDING } = {}) => {
-	/** @type {Map<string, { id: string, origin: string, kind: string, params: object, claimed: boolean, settled: boolean, result: unknown }>} */
+	/** @type {Map<string, { id: string, origin: string, url: string | undefined, kind: string, params: object, claimed: boolean, settled: boolean, result: unknown }>} */
 	const requests = new Map();
 	/** @type {Map<string, { resolve: (value: unknown) => void, timer: NodeJS.Timeout }>} */
 	const waiters = new Map();
@@ -94,13 +94,51 @@ export const createRequestQueue = ({ maxPending = DEFAULT_MAX_PENDING } = {}) =>
 		requests.delete(oldest);
 	};
 
+	/**
+	 * Whether the document doing the claiming is the one the request named.
+	 *
+	 * An origin is not a document. With `/` and `/checkout` both open and both
+	 * visible, a request filed for the origin went to whichever tab's 2s timer
+	 * fired first — and that tab answered a confident componentName and `file:line`
+	 * for the wrong route, while `claimed` stopped the right tab from ever seeing
+	 * it. A request that names no document still goes to any tab on the origin,
+	 * which is what every caller did before this existed.
+	 *
+	 * Compared on origin and path only. A query string and a fragment are not what
+	 * distinguishes one route from another, and requiring them to match would mean
+	 * an agent naming a route it read in the source could never hit the tab the
+	 * user actually has open. A trailing slash is not a difference either.
+	 *
+	 * A claim that names no document cannot take a targeted request: there is
+	 * nothing to compare, and handing it out on the strength of that is exactly the
+	 * silent mis-answer being closed here. An overlay too old to send its URL
+	 * therefore only ever sees untargeted work, which is all it ever saw.
+	 */
+	const sameDocument = (target, claimant) => {
+		if (target === undefined) return true;
+		if (claimant === undefined) return false;
+		const path = (value) => (value.length > 1 ? value.replace(/\/$/, '') : value);
+		try {
+			const asked = new URL(target);
+			const here = new URL(claimant);
+			return asked.origin === here.origin && path(asked.pathname) === path(here.pathname);
+		} catch {
+			return false;
+		}
+	};
+
 	return {
-		enqueue({ origin, kind, params }) {
+		/**
+		 * `url` names the one document this request is for, when the caller knows
+		 * which. Absent, any tab on the origin may answer it.
+		 */
+		enqueue({ origin, url, kind, params }) {
 			if (requests.size >= maxPending) evictOldest();
 			const id = randomUUID();
 			requests.set(id, {
 				id,
 				origin,
+				url,
 				kind,
 				params,
 				claimed: false,
@@ -110,18 +148,21 @@ export const createRequestQueue = ({ maxPending = DEFAULT_MAX_PENDING } = {}) =>
 			return { id };
 		},
 
-		/** Every request filed under this origin that no poll has claimed yet. */
-		claim(origin) {
+		/**
+		 * Every request filed under this origin that no poll has claimed yet, and
+		 * that this document is entitled to answer.
+		 */
+		claim(origin, url) {
 			const claimed = [];
 			for (const request of requests.values()) {
 				// Settled-but-unclaimed only happens when settle races ahead of the
 				// claim that should have preceded it (the brief's own tests do this
 				// on purpose) — handing it out afterwards would put a second browser
 				// to work on something already answered.
-				if (request.origin === origin && !request.claimed && !request.settled) {
-					request.claimed = true;
-					claimed.push({ id: request.id, kind: request.kind, params: request.params });
-				}
+				if (request.origin !== origin || request.claimed || request.settled) continue;
+				if (!sameDocument(request.url, url)) continue;
+				request.claimed = true;
+				claimed.push({ id: request.id, kind: request.kind, params: request.params });
 			}
 			return claimed;
 		},

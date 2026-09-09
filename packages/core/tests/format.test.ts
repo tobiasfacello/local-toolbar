@@ -140,6 +140,15 @@ describe('formatFinding', () => {
 		);
 	});
 
+	it('indents a detail that runs to a second line, like a comment body', async () => {
+		// axe's own detail carries a newline before its guideline link, and an
+		// unindented second line reads as the start of the next finding.
+		const { formatFinding } = await import('../src/engine/format.js');
+		expect(
+			formatFinding({ ...base, detail: 'Ensure buttons have discernible text\nhttps://dequeuniversity.com/x' }),
+		).toContain('  detail — Ensure buttons have discernible text\n  https://dequeuniversity.com/x');
+	});
+
 	it('emits one block per finding', async () => {
 		const { formatFindings } = await import('../src/engine/format.js');
 		expect(formatFindings([base, { ...base, id: 'b' }]).split('\n')).toHaveLength(4);

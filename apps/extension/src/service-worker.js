@@ -157,8 +157,14 @@ const actingFor = (origin) => {
  * same way: on the page's own timer, since there is no other channel that
  * pushes from the daemon to a tab that never asked.
  */
-const agentRequests = async (origin) => {
-	const response = await fetch(`${DAEMON_ORIGIN}/requests?origin=${encodeURIComponent(origin)}`);
+const agentRequests = async (origin, url) => {
+	// The document, not only its origin, and taken from the sender rather than from
+	// the page: an origin can have several tabs open on different routes, and a
+	// request the agent aimed at one of them must not be claimed by another.
+	const response = await fetch(
+		`${DAEMON_ORIGIN}/requests?origin=${encodeURIComponent(origin)}` +
+			(url ? `&url=${encodeURIComponent(url)}` : ''),
+	);
 	if (!response.ok) throw new Error(`daemon answered ${response.status}`);
 	return response.json();
 };
@@ -206,7 +212,7 @@ const HANDLERS = {
 	capture: (tab, payload) => capture(tab, payload),
 	'agent-sync': (_tab, payload) => agentSync(payload),
 	'agent-acks': (_tab, payload) => agentAcks(payload),
-	'agent-requests': (_tab, _payload, origin) => agentRequests(actingFor(origin)),
+	'agent-requests': (_tab, _payload, origin, url) => agentRequests(actingFor(origin), url),
 	'agent-results': (_tab, payload, origin) => agentResults(payload, actingFor(origin)),
 	'agent-health': () => agentHealth(),
 	storage: (_tab, payload) => storage(payload),
@@ -226,7 +232,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 		try {
 			sendResponse({
 				error: null,
-				result: await handler(tab, message.payload, senderOrigin(sender)),
+				result: await handler(tab, message.payload, senderOrigin(sender), sender?.url),
 			});
 		} catch (error) {
 			sendResponse({ error: error?.message ?? String(error), result: null });

@@ -21,6 +21,24 @@ export const PROTOCOL_VERSION = '2024-11-05';
  */
 const FINDING_KINDS = ['a11y', 'layout', 'typography'];
 
+/**
+ * The optional argument that picks one document out of an origin.
+ *
+ * One object behind all three tools that ask the browser something: an origin is
+ * not a document, and every visible tab on an origin raced to claim, so an origin
+ * with `/` and `/checkout` both open answered from whichever tab's poll fired
+ * first. Every answer now names the document that produced it whether or not this
+ * was passed; this is how an agent asks for the one it means.
+ */
+const TARGET_URL = {
+	type: 'string',
+	description:
+		'Optional: the one page to ask, e.g. http://localhost:5173/checkout, when ' +
+		'several tabs are open on the origin. Matched on path, ignoring query and ' +
+		'fragment. Without it, any tab on the origin may answer — and the answer ' +
+		'says which one did.',
+};
+
 export const TOOLS = [
 	{
 		name: 'list_comments',
@@ -76,7 +94,9 @@ export const TOOLS = [
 			'line to fix, the same way list_comments names a comment’s location. ' +
 			'Reads the cached result rather than asking the browser again, so it costs ' +
 			'nothing to call more than once. If no audit has run yet for that origin it ' +
-			'says so plainly instead of reporting a clean page — call run_audit first.',
+			'says so plainly instead of reporting a clean page — call run_audit first. ' +
+			'The answer names the page the cached run measured: one origin holds one ' +
+			'cached run, so auditing a second route on it replaces the first.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -105,7 +125,8 @@ export const TOOLS = [
 			'origin open says so by name — the page needs opening, retrying changes ' +
 			'nothing — while a tab that already claimed the request but has not ' +
 			'finished says so separately, and that one does mean wait a moment and ' +
-			'call again.',
+			'call again. The answer names the page it audited, and `url` asks one ' +
+			'particular page when several tabs are open on the origin.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -115,6 +136,7 @@ export const TOOLS = [
 						'The page to audit, e.g. http://localhost:5173. A tab on this exact ' +
 						'origin must be open in the browser.',
 				},
+				url: TARGET_URL,
 			},
 			required: ['origin'],
 		},
@@ -131,7 +153,9 @@ export const TOOLS = [
 			'so make it specific enough to pick out exactly the element you mean. No ' +
 			'tab on that origin open says so by name — open the page, retrying will ' +
 			'not help — and a tab that claimed the request but has not answered yet ' +
-			'says so separately, which does mean wait a moment and call again.',
+			'says so separately, which does mean wait a moment and call again. The ' +
+			'answer names the page it read, and `url` asks one particular page when ' +
+			'several tabs are open on the origin.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -145,6 +169,7 @@ export const TOOLS = [
 					type: 'string',
 					description: 'CSS selector matching the one element to inspect.',
 				},
+				url: TARGET_URL,
 			},
 			required: ['origin', 'selector'],
 		},
@@ -159,7 +184,8 @@ export const TOOLS = [
 			'element to measure from and the one to measure the gap to, validated the ' +
 			'same way inspect_element validates its own — including the same two ' +
 			'distinct short answers when no tab is open versus one that has claimed ' +
-			'the request but not finished yet.',
+			'the request but not finished yet, the page named on the answer, and the ' +
+			'same optional `url` for picking one of several tabs on the origin.',
 		inputSchema: {
 			type: 'object',
 			properties: {
@@ -177,6 +203,7 @@ export const TOOLS = [
 					type: 'string',
 					description: 'CSS selector for the element to measure the gap to.',
 				},
+				url: TARGET_URL,
 			},
 			required: ['origin', 'selector', 'to'],
 		},
@@ -262,8 +289,44 @@ const unreadableAnswer = (origin) =>
 const unknownKindMessage = (kind) =>
 	`kind desconocido: "${kind}". Usá uno de: ${FINDING_KINDS.join(', ')}.`;
 
-const noTabMessage = (origin) =>
-	`Ninguna pestaña en ${origin} respondió. Abrí esa página en el navegador y volvé a intentarlo.`;
+const noTabMessage = (target) =>
+	`Ninguna pestaña en ${target} respondió. Abrí esa página en el navegador y volvé a intentarlo.`;
+
+/**
+ * Refuses a target that no tab on the named origin could ever be.
+ *
+ * Otherwise the request sits in the queue until the whole budget runs out and
+ * reports "no tab answered" — true, and useless: no tab ever could, and the reason
+ * was visible before anything was filed.
+ */
+const mismatchedTarget = (origin, url) =>
+	`El url ${url} no está en ${origin}. Pasá un url de ese mismo origin, o dejalo afuera.`;
+
+/**
+ * The document that answered, on every answer.
+ *
+ * An origin is not a document: with `/` and `/checkout` both open, whichever tab's
+ * poll fired first answered, and nothing in the answer said which. Saying so turns
+ * a silently wrong answer into one the agent can check — which is the standard this
+ * project holds — and it rides on the refusals too, since which document could not
+ * find the selector is the whole question there. Absent for the daemon's own short
+ * answers: no tab produced those, so there is no document to name.
+ */
+const fromPage = (result, body) => (result.page ? `page — ${result.page}\n${body}` : body);
+
+/**
+ * Whether a target url could belong to the origin the same call named.
+ *
+ * Both are the agent's own arguments and nothing downstream reconciles them, so a
+ * pair that cannot both be true has to be refused here rather than queued.
+ */
+const targetsOrigin = (origin, url) => {
+	try {
+		return new URL(url).origin === new URL(origin).origin;
+	} catch {
+		return false;
+	}
+};
 
 /**
  * The other way a timeout can happen: a tab did claim the request — it is
@@ -294,11 +357,13 @@ const noQueueMessage = (origin) =>
  * way, as `{ error }`, so a caller renders all three identically instead of
  * needing a special case for each.
  */
-const askBrowser = async (queue, origin, kind, params) => {
+const askBrowser = async (queue, origin, kind, params, url) => {
 	if (!queue) return { error: noQueueMessage(origin) };
-	const { id } = queue.enqueue({ origin, kind, params });
+	const { id } = queue.enqueue({ origin, url, kind, params });
 	const result = await queue.await(id, ANSWER_TIMEOUT_MS);
-	if (result === null) return { error: noTabMessage(origin) };
+	// Named after what was actually asked for: told to open `${origin}` when it was
+	// one route that nobody had open, an agent opens the wrong page.
+	if (result === null) return { error: noTabMessage(url ?? origin) };
 	// A real settled answer never carries `timedOut` — only `queue.await`'s own
 	// timeout branch does, and only once a browser had already claimed the
 	// request. Two distinct falsehoods this used to collapse into one.
@@ -320,9 +385,12 @@ const askBrowser = async (queue, origin, kind, params) => {
  */
 const auditCache = new WeakMap();
 
-const cacheFindings = (store, origin, findings) => {
+const cacheFindings = (store, origin, findings, page) => {
 	if (!auditCache.has(store)) auditCache.set(store, new Map());
-	auditCache.get(store).set(origin, { findings, stale: false });
+	// `page` rather than only the origin the cache is keyed by: two documents on one
+	// origin overwrite each other here, and a reader has to be able to see which one
+	// the findings it is being handed actually came from.
+	auditCache.get(store).set(origin, { findings, page, stale: false });
 };
 
 /**
@@ -410,12 +478,15 @@ export const callTool = async (store, name, args = {}, queue) => {
 			const findings = args.kind
 				? cached.findings.filter((finding) => finding.kind === args.kind)
 				: cached.findings;
-			const rendered = renderFindings(findings);
+			const rendered = fromPage(cached, renderFindings(findings));
 			return text(cached.stale ? `${staleMessage(args.origin)}\n${rendered}` : rendered);
 		}
 		case 'run_audit': {
 			if (typeof args.origin !== 'string' || !args.origin) return text(missingOrigin());
-			const result = await askBrowser(queue, args.origin, 'audit', {});
+			if (args.url !== undefined && !targetsOrigin(args.origin, args.url)) {
+				return text(mismatchedTarget(args.origin, args.url));
+			}
+			const result = await askBrowser(queue, args.origin, 'audit', {}, args.url);
 			if (result.error) {
 				// Nothing completed, so whatever the cache holds is from before whatever
 				// the agent has done since. See `markStale`.
@@ -423,16 +494,27 @@ export const callTool = async (store, name, args = {}, queue) => {
 				return text(result.error);
 			}
 			const findings = result.findings ?? [];
-			cacheFindings(store, args.origin, findings);
-			return text(renderFindings(findings));
+			cacheFindings(store, args.origin, findings, result.page);
+			return text(fromPage(result, renderFindings(findings)));
 		}
 		case 'inspect_element': {
 			if (typeof args.origin !== 'string' || !args.origin) return text(missingOrigin());
 			if (typeof args.selector !== 'string' || !args.selector) {
 				return text(missingSelector('selector'));
 			}
-			const result = await askBrowser(queue, args.origin, 'inspect', { selector: args.selector });
-			return text(result.error ?? result.measurement ?? unreadableAnswer(args.origin));
+			if (args.url !== undefined && !targetsOrigin(args.origin, args.url)) {
+				return text(mismatchedTarget(args.origin, args.url));
+			}
+			const result = await askBrowser(
+				queue,
+				args.origin,
+				'inspect',
+				{ selector: args.selector },
+				args.url,
+			);
+			return text(
+				fromPage(result, result.error ?? result.measurement ?? unreadableAnswer(args.origin)),
+			);
 		}
 		case 'measure_gap': {
 			if (typeof args.origin !== 'string' || !args.origin) return text(missingOrigin());
@@ -440,11 +522,19 @@ export const callTool = async (store, name, args = {}, queue) => {
 				return text(missingSelector('selector'));
 			}
 			if (typeof args.to !== 'string' || !args.to) return text(missingSelector('to'));
-			const result = await askBrowser(queue, args.origin, 'measure', {
-				selector: args.selector,
-				to: args.to,
-			});
-			return text(result.error ?? result.measurement ?? unreadableAnswer(args.origin));
+			if (args.url !== undefined && !targetsOrigin(args.origin, args.url)) {
+				return text(mismatchedTarget(args.origin, args.url));
+			}
+			const result = await askBrowser(
+				queue,
+				args.origin,
+				'measure',
+				{ selector: args.selector, to: args.to },
+				args.url,
+			);
+			return text(
+				fromPage(result, result.error ?? result.measurement ?? unreadableAnswer(args.origin)),
+			);
 		}
 		default:
 			throw new Error(`unknown tool: ${name}`);

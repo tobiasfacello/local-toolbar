@@ -269,8 +269,14 @@ export const createAgentTransport = (
 		reachDaemon(
 			async () => (await requestViaBridge<RequestsReply>(REQUESTS, { origin }))?.requests ?? [],
 			async () => {
+				// This document, not only its origin. An origin can have several tabs open
+				// on different routes, and a request the agent aimed at one of them must
+				// not be claimed here. The relay leg sends no URL of its own: the service
+				// worker takes it from the sender tab, which is the browser's account of
+				// it rather than this page's.
 				const response = await fetch(
-					`${DAEMON_ORIGIN}/requests?origin=${encodeURIComponent(origin)}`,
+					`${DAEMON_ORIGIN}/requests?origin=${encodeURIComponent(origin)}` +
+						`&url=${encodeURIComponent(location.href)}`,
 				);
 				if (!response.ok) return [];
 				return ((await response.json()) as RequestsReply).requests ?? [];

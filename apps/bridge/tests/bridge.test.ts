@@ -135,6 +135,22 @@ describe('format contract', () => {
 				'  detail — Images must have alternate text (WCAG 2.1 AA)',
 		);
 	});
+
+	it('indents a detail that runs to a second line, like a comment body', () => {
+		// Measured against a real audit: axe's detail carries a newline before its
+		// guideline link, and an unindented second line reads as the next finding.
+		const finding = {
+			id: 'a11y:button-name:button',
+			kind: 'a11y',
+			title: 'button-name: Buttons must have discernible text',
+			detail: 'Ensure buttons have discernible text\nhttps://dequeuniversity.com/x',
+			severity: 'critical',
+			location: { preview: '<button>', componentName: null, source: null, listItemKey: null },
+		};
+		expect(formatFinding(finding)).toContain(
+			'  detail — Ensure buttons have discernible text\n  https://dequeuniversity.com/x',
+		);
+	});
 });
 
 describe('store', () => {
@@ -861,6 +877,35 @@ describe('requests the agent files with the browser', () => {
 		});
 	});
 
+	it('carries the document a request is aimed at, from the enqueue to the claim', async () => {
+		// Both halves over the wire, because either one dropping it silently turns
+		// targeting back into the race it exists to close.
+		await serving(async (port) => {
+			const posted = await fetch(`http://${HOST}:${port}/requests`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					origin: 'http://localhost:5173',
+					url: 'http://localhost:5173/checkout',
+					kind: 'inspect',
+					params: {},
+				}),
+			});
+			const { id } = (await posted.json()) as { id: string };
+
+			const claim = (from: string) =>
+				fetch(
+					`http://${HOST}:${port}/requests?origin=${encodeURIComponent('http://localhost:5173')}` +
+						`&url=${encodeURIComponent(from)}`,
+				);
+
+			expect(await (await claim('http://localhost:5173/')).json()).toEqual({ requests: [] });
+			expect(await (await claim('http://localhost:5173/checkout')).json()).toEqual({
+				requests: [{ id, kind: 'inspect', params: {} }],
+			});
+		});
+	});
+
 	it('settles the request an agent is waiting on through PUT /results', async () => {
 		// The route has to reach the exact queue instance the process is awaiting
 		// on — a route that settled a queue of its own would leave the agent
@@ -1395,6 +1440,105 @@ describe('the measurement tools', () => {
 
 		expect(result.content[0].text).not.toContain('undefined');
 		expect(result.content[0].text).toContain('http://localhost:5173');
+	});
+
+	it('names the document that answered, so a wrong-route answer can be spotted', async () => {
+		// Requests are claimed per origin, so with `/` and `/checkout` both open the
+		// answer came from whichever tab polled first and nothing in it said which. On
+		// the refusal too: which document could not find the selector is the question.
+		const store = createStore(path);
+
+		const measured = await callTool(
+			store,
+			'inspect_element',
+			{ origin: 'http://localhost:5173', selector: '.total' },
+			fakeQueue({ measurement: '[<div class="total">]\n  box — 100×40', page: 'http://localhost:5173/checkout' }),
+		);
+		expect(measured.content[0].text).toBe(
+			'page — http://localhost:5173/checkout\n[<div class="total">]\n  box — 100×40',
+		);
+
+		const refused = await callTool(
+			store,
+			'inspect_element',
+			{ origin: 'http://localhost:5173', selector: '.total' },
+			fakeQueue({ error: 'Ningún elemento coincide con .total', page: 'http://localhost:5173/' }),
+		);
+		expect(refused.content[0].text).toBe(
+			'page — http://localhost:5173/\nNingún elemento coincide con .total',
+		);
+	});
+
+	it('names the document an audit measured, cached listing included', async () => {
+		const store = createStore(path);
+		const queue = fakeQueue({ findings: [finding()], page: 'http://localhost:5173/checkout' });
+
+		const audited = await callTool(store, 'run_audit', { origin: 'http://localhost:5173' }, queue);
+		expect(audited.content[0].text.startsWith('page — http://localhost:5173/checkout\n')).toBe(true);
+
+		const listed = await callTool(store, 'list_findings', { origin: 'http://localhost:5173' });
+		expect(listed.content[0].text.startsWith('page — http://localhost:5173/checkout\n')).toBe(true);
+	});
+
+	it('aims a request at one document when the agent names one', async () => {
+		const store = createStore(path);
+		const queue = fakeQueue({ measurement: 'read' });
+
+		await callTool(
+			store,
+			'inspect_element',
+			{
+				origin: 'http://localhost:5173',
+				selector: '.total',
+				url: 'http://localhost:5173/checkout',
+			},
+			queue,
+		);
+
+		expect(queue.enqueued).toEqual([
+			{
+				origin: 'http://localhost:5173',
+				url: 'http://localhost:5173/checkout',
+				kind: 'inspect',
+				params: { selector: '.total' },
+			},
+		]);
+	});
+
+	it('refuses a url no tab on that origin could ever be, before filing anything', async () => {
+		// Queued, it would sit out the whole budget and report "no tab answered" —
+		// true, and useless: no tab ever could, and the reason was visible up front.
+		const store = createStore(path);
+		const queue = fakeQueue({ measurement: 'read' });
+
+		const result = await callTool(
+			store,
+			'inspect_element',
+			{ origin: 'http://localhost:5173', selector: '.total', url: 'http://localhost:9999/x' },
+			queue,
+		);
+
+		expect(result.content[0].text).toContain('no está en http://localhost:5173');
+		expect(queue.enqueued).toEqual([]);
+	});
+
+	it('names the page nobody had open, not the origin, when a target went unanswered', async () => {
+		// Told to open the origin for a route nobody had open, an agent opens the
+		// wrong page and asks again.
+		const store = createStore(path);
+
+		const result = await callTool(
+			store,
+			'inspect_element',
+			{
+				origin: 'http://localhost:5173',
+				selector: '.total',
+				url: 'http://localhost:5173/checkout',
+			},
+			{ enqueue: () => ({ id: '1' }), await: async () => null },
+		);
+
+		expect(result.content[0].text).toContain('http://localhost:5173/checkout');
 	});
 
 	it('relays a selector error from the browser rather than inventing one', async () => {

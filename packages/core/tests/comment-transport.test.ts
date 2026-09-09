@@ -80,6 +80,16 @@ afterEach(() => {
 /** Lets the in-flight pushes settle without advancing the retry clock. */
 const settle = () => vi.advanceTimersByTimeAsync(0);
 
+/**
+ * The claim URL, which names this document and not only its origin.
+ *
+ * An origin can have several tabs open on different routes, and a request the
+ * agent aimed at one of them must not be claimed by another.
+ */
+const requestsFor = (origin: string) =>
+	`http://127.0.0.1:7331/requests?origin=${encodeURIComponent(origin)}` +
+	`&url=${encodeURIComponent(location.href)}`;
+
 const ids = (push: Push) => push.comments.map((item) => item.id);
 
 describe('grouping by origin', () => {
@@ -330,7 +340,7 @@ describe('learning about a resolution without a reload', () => {
 		// only this document can do.
 		expect(asked).toEqual([
 			'http://127.0.0.1:7331/acks?origin=http%3A%2F%2Flocalhost%3A8000',
-			`http://127.0.0.1:7331/requests?origin=${encodeURIComponent(location.origin)}`,
+			requestsFor(location.origin),
 		]);
 	});
 
@@ -346,7 +356,7 @@ describe('learning about a resolution without a reload', () => {
 		expect(asked).toEqual([
 			'http://127.0.0.1:7331/health',
 			`http://127.0.0.1:7331/acks?origin=${encodeURIComponent(location.origin)}`,
-			`http://127.0.0.1:7331/requests?origin=${encodeURIComponent(location.origin)}`,
+			requestsFor(location.origin),
 		]);
 	});
 
@@ -488,8 +498,6 @@ describe('claiming a request for the document that will actually run it', () => 
 		claimed = [{ id: 'r1', kind: 'audit', params: {} }];
 		await vi.advanceTimersByTimeAsync(2000);
 
-		const requestsFor = (origin: string) =>
-			`http://127.0.0.1:7331/requests?origin=${encodeURIComponent(origin)}`;
 		expect(asked).toContain(requestsFor(location.origin));
 		expect(asked).not.toContain(requestsFor('http://localhost:8000'));
 		// The ack half is legitimately every held origin, and stays that way.

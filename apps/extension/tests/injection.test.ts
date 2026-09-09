@@ -82,6 +82,7 @@ const send = (
 	message: unknown,
 	tabId: number | undefined,
 	origin: string | null = 'http://localhost:5173',
+	url: string | null = 'http://localhost:5173/checkout',
 ) =>
 	new Promise<{ error: string | null; result: unknown }>((resolvePromise) => {
 		state.listener?.(
@@ -89,6 +90,7 @@ const send = (
 			{
 				tab: tabId === undefined ? undefined : { id: tabId, windowId: 1 },
 				...(origin === null ? {} : { origin }),
+				...(url === null ? {} : { url }),
 			},
 			(reply) => resolvePromise(reply as { error: string | null; result: unknown }),
 		);
@@ -255,8 +257,11 @@ describe('service worker', () => {
 		const reply = await send(state, { type: 'agent-requests', payload }, 7);
 
 		expect(reply.result).toEqual({ requests: [{ id: 'r1', kind: 'audit', params: {} }] });
+		// The document as well as the origin, and the sender's for both: a request the
+		// agent aimed at one route must not be claimed by another tab on the same port.
 		expect(fetchMock.mock.calls[0]?.[0]).toBe(
-			'http://127.0.0.1:7331/requests?origin=http%3A%2F%2Flocalhost%3A5173',
+			'http://127.0.0.1:7331/requests?origin=http%3A%2F%2Flocalhost%3A5173' +
+				'&url=http%3A%2F%2Flocalhost%3A5173%2Fcheckout',
 		);
 	});
 
@@ -288,7 +293,9 @@ describe('service worker', () => {
 			{ type: 'agent-requests', payload: { origin: 'http://localhost:5173' } },
 			{ type: 'agent-results', payload: { id: 'r1', result: null } },
 		]) {
-			const reply = await send(state, message, 7, null);
+			// Neither field: `origin` is the newer of the two and `url` is what the
+			// worker derives one from, so a sender carrying either is still knowable.
+			const reply = await send(state, message, 7, null, null);
 			expect(reply.error).toBe('no sender origin to act for');
 		}
 		expect(fetchMock).not.toHaveBeenCalled();
