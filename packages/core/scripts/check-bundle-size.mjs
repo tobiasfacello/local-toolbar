@@ -32,8 +32,30 @@ import { build } from 'esbuild';
  * script. The figure that used to sit in this paragraph — "roughly 1.5 KB" —
  * was already twice the truth by the time anyone read it, which is how a stale
  * comment funds a feature the budget cannot actually pay for.
+ *
+ * 48 → 52 KB, and this one is spent on correctness, not on capability. A review
+ * of the whole branch found fifteen defects in code already shipped here —
+ * contrast readings fabricated against a background that is not on screen, a
+ * cascade winner picked wrong on every Tailwind variant, a daemon that lets one
+ * loopback page settle another origin's request with invented file:line. They do
+ * not fit in 767 bytes, and the paragraph above already drew the distinction
+ * this raise turns on: what was left was "enough for a fix, not for a feature".
+ * It turned out to mean thirty fixes.
+ *
+ * Deduplication was tried first and does not pay. Removing three verbatim copies
+ * of the canvas scaffold and three of the sheet shell dropped ~1.6 KB raw and
+ * 116 bytes gzip, because gzip was already encoding copies two and three as
+ * back-references; deleting a module nothing imports freed exactly zero, because
+ * esbuild had never included it. Compressed size only moves when something
+ * unique goes away.
+ *
+ * So the subproject is not deferred again, it is now the prerequisite: the next
+ * FEATURE does not get a number, it gets on-demand loading. This raise buys the
+ * defect fixes and nothing else, and it is deliberately sized to them rather
+ * than rounded up for comfort — if a later change needs more room, that is the
+ * signal to build the loader, not to edit this line.
  */
-const LIMIT_BYTES = 48 * 1024;
+const LIMIT_BYTES = 52 * 1024;
 const OUT = 'dist/size-check.js';
 
 const result = await build({
