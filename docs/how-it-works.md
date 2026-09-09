@@ -1,9 +1,9 @@
 # Cómo funciona local-toolbar
 
-> **Estado.** El core está implementado y verificado contra una app React 19
-> real: 80 tests unitarios en verde, typecheck limpio, y comprobación manual en
-> browser de que el texto copiado apunta a la línea correcta. Lo que falta son
-> los sub-proyectos 3, 4 y 5 (CLI, extensión, landing).
+> **Estado.** El core, la extensión y el puente están implementados y verificados
+> contra una app React 19 real: 870 tests en verde, typecheck limpio, y
+> comprobación manual en browser de que el texto copiado apunta a la línea
+> correcta. Lo que falta son el CLI de instalación y la landing.
 >
 > Toda medición de este documento es reproducible; cada afirmación sobre React o
 > bippy está verificada contra código, no recordada.
@@ -345,7 +345,14 @@ que mide un poco menos.
 Ese único índice alimenta tres lecturas distintas:
 
 - **El audit de layout** lo usa para "fuera de escala": un padding o margin
-  que no aparece en `byValue` no tiene token declarado, así de simple.
+  que no aparece en `byValue` no tiene token declarado. Con una excepción que
+  vale por sí sola: si la página *calcula* su escala en vez de enumerarla —
+  Tailwind v4 declara un solo `--spacing: 0.25rem` y escribe cada utilidad como
+  `calc(var(--spacing) * 4)` —, entonces no hay ningún `--space-4` al que 16px
+  pueda corresponder, y la premisa de la que cuelga el chequeo no se cumple. El
+  auditor detecta esa base multiplicada, se calla el grupo de espaciado y dice
+  por el canal de `unavailable` que se calló y por qué, así el silencio no se
+  confunde con una página limpia.
 - **El audit de tipografía** lo usa para "tamaño sin token", que es más sutil:
   un `font-size` cuyo valor literal sí está en `byValue`, pero la declaración
   que ganó la cascada no llegó a él a través de `var()`. Distinguir "usa el
@@ -355,7 +362,12 @@ Ese único índice alimenta tres lecturas distintas:
   preguntarle al índice si el número tiene nombre.
 - **El panel de inspección** (`T`) lo usa para mostrar, al lado de cada valor,
   el token que lo explica si hay uno — la misma pregunta, para un humano en
-  vez de un auditor.
+  vez de un auditor. Su lectura de contraste tiene la misma disciplina que el
+  audit de layout con la escala generada: cuando lo que hay detrás del texto es
+  un gradiente o una imagen, no da ratio y dice por qué. Antes caía al blanco
+  que un browser pinta bajo un documento sin estilo, y un texto blanco sobre un
+  hero con gradiente salía como `#ffffff sobre #ffffff (1:1)`, crítico — un fallo
+  que no existe en ninguna parte de la página.
 
 ### Geometría compartida
 
@@ -380,8 +392,8 @@ entre estos dos selectores" — y una pestaña real la contesta.
 
 ```
 MCP tool (run_audit, inspect_element, measure_gap)
-  → apps/bridge/src/requests.js    encola { id, origin, kind, params }
-  → poll cada 2s desde el browser  reclama lo que haya para su origin
+  → apps/bridge/src/requests.js    encola { id, origin, url?, kind, params }
+  → poll cada 2s desde el browser  reclama lo que sea para su origin y su documento
   → executeRequest (core)          corre contra el DOM vivo
   → PUT /results                   el daemon despierta al que esperaba
   → MCP tool call resuelve
@@ -392,7 +404,27 @@ segundo tipo de pregunta en la misma ronda de dos segundos, no un loop nuevo.
 Cada request vive en un `Map` en memoria con tres estados (`claimed`,
 `settled`, ninguno de los dos todavía) y un tope de 500: sin eso, un agente
 que encola y nunca espera la respuesta — o que se cae entre las dos cosas —
-deja una entrada por el resto de la vida del proceso.
+deja una entrada por el resto de la vida del proceso. Cuando el tope se alcanza
+lo que se descarta es la entrada más vieja **sin contestar**, no la más vieja: una
+entrada `settled` es una respuesta que el browser ya fue y produjo y que un
+`await` está por levantar, y tirarla obligaba a ese caller a esperar todo su
+timeout para que le dijeran que nadie contestó un trabajo que sí se había hecho.
+
+**Un origin no es un documento.** Con `/` y `/checkout` abiertas y las dos
+visibles, la solicitud se la llevaba la pestaña cuyo timer de 2s disparara
+primero: esa consultaba el selector, caminaba un fiber, y devolvía un
+componentName y un `file:line` con toda confianza calculados sobre la ruta
+equivocada, mientras `claimed` impedía que la pestaña correcta la viera alguna
+vez. Se cierra por los dos lados. Toda respuesta nombra el documento que la
+produjo — también las que fallan, porque *qué* documento no encontró el selector
+es justamente la pregunta ahí —, y las tres herramientas aceptan un `url`
+opcional que el daemon usa como filtro al momento de reclamar: una solicitud
+dirigida se entrega sólo a un poll que nombre un documento que coincida. Compara
+origin y path, ignorando query, fragmento y barra final — un agente que nombra
+una ruta que leyó en el código tiene que llegar igual a la pestaña que el humano
+tiene abierta. Un poll que no nombra ningún documento no puede llevarse una
+solicitud dirigida: no hay nada que comparar, y entregarla sobre esa base es
+exactamente la respuesta silenciosamente equivocada que se está cerrando.
 
 **El límite honesto.** El agente opera sobre pestañas que el humano ya tiene
 abiertas. No puede navegar, no puede abrir una página — sólo puede preguntar
@@ -403,8 +435,10 @@ alternativa es un segundo navegador que nadie audita corriendo por su cuenta.
 
 Ese timeout, además, tiene dos lecturas distintas y el bridge las separa en
 vez de devolver un `null` genérico: si ninguna pestaña reclamó la solicitud en
-15 segundos, el mensaje dice que no hay pestaña abierta en ese origin — abrí
-la página. Si una pestaña la reclamó pero el trabajo real (un audit sobre una
+15 segundos, el mensaje dice que no hay pestaña abierta ahí — nombrando el `url`
+si la llamada pidió uno, y el origin si no, porque decirle a un agente que abra el
+origin cuando lo que nadie tenía abierto era una ruta lo manda a abrir la página
+equivocada. Si una pestaña la reclamó pero el trabajo real (un audit sobre una
 página pesada, la resolución de un fiber) no terminó a tiempo, el mensaje dice
 que espere y vuelva a preguntar. Confundir esas dos cosas fue un bug real
 (`9a78fa3`): una pestaña abierta y trabajando de más terminaba reportada como
@@ -432,6 +466,25 @@ origin sostenido fue un bug real: una pestaña en `:3000` podía agarrar un audi
 encolado para `:5173`, correrlo sobre su propia página y devolverlo como
 respuesta — `file:line` con toda confianza, calculado sobre la aplicación
 equivocada, para un agente que después edita código con eso.
+
+**Y por qué eso no alcanzaba.** Esa mitad la cumple el código que escribimos
+nosotros. El daemon no preguntaba nada: `GET /requests?origin=X` no comparaba `X`
+con nada y `PUT /results` no recibía origin en absoluto, así que cualquier otra
+página en loopback —Storybook, un servidor de docs, el Vite de otro proyecto—
+podía reclamar la solicitud encolada para `:5173` y contestarla con una medición
+inventada, y el agente iba a editar el `file:line` que viniera en ella. Eso no es
+una negación de servicio: es divulgación y falsificación. Ahora el daemon compara
+el header `Origin` —que lo estampa el browser y el script de la página no puede
+falsificar, y que todo `fetch` lleva, así que un pedido `same-site` sin `Origin`
+es un subrecurso y no un fetch, y falla la comparación en vez de saltearla. Dos
+llamadores no tienen `Origin` y se confían igual, cada uno por su razón: sin
+`Sec-Fetch-Site` no hay browser del otro lado —el `fetch` del propio proceso MCP,
+curl—, y `none` es el service worker de la extensión, que el script de la página
+no puede fingir porque un browser sólo pone `none` en un pedido que ningún
+documento inició. La disciplina de la extensión se mueve entonces a donde el
+origin sí se puede saber: el worker toma el del `sender` —la versión del browser
+sobre el frame que mandó el mensaje— y lo estampa sobre el `payload.origin` que
+le pasó el mundo de la página.
 
 **Y si el daemon se va.** La primera ronda que no lo alcanza apaga el flag y
 vuelve a entrar al mismo backoff, en lugar de seguir preguntando cada dos
@@ -601,11 +654,37 @@ el core lo dice en consola.
 | `Alt+A` | Activar / desactivar el overlay |
 | Hover | Seleccionar elemento |
 | `↑` / `↓` | Subir / bajar por el árbol de componentes |
+| `Alt` + `↑` / `↓` | Lo mismo, sin soltar Alt: las distancias siguen a la vista |
 | `⌘C` / `Ctrl+C` | Copiar el contexto |
+| `⌘⇧C` / `Ctrl+Shift+C` | Copiar los hallazgos del último audit |
 | `Shift` + click | Agregar o quitar de la multi-selección |
 | Click | Abrir en el editor |
+| `A` | Audit de accesibilidad, layout y tipografía |
+| `C` | Modo comentarios |
 | `F` | Alternar freeze |
-| `Escape` | Desactivar |
+| `G` | Guías — `Backspace` borra las seleccionadas |
+| `M` | Modo medición |
+| `O` | Panel de Open Graph |
+| `P` | Cuentagotas |
+| `R` | Reglas |
+| `S` | Captura de una región |
+| `T` | Panel de inspección |
+| `X` | Rayos X |
+| `⌘K` / `Ctrl+K` / `?` | Paleta de comandos |
+| `⌘.` / `Ctrl+.` | Esconder el chrome sin desactivar nada |
+| `Alt+Shift+L` | Volver a habilitar la toolbar en este origin |
+| `Escape` | Cerrar el panel, deshacer el comentario, o desactivar |
+
+Las letras son teclas peladas a propósito, y con una regla detrás: **cualquier
+combinación con ⌘ o Ctrl pasa de largo.** Sin eso el switch leía ⌘R como `r` y
+alternaba las reglas en vez de recargar el dev server, y ⌘S armaba una captura de
+región en vez de guardar — ocho teclas, entre ellas las dos que un desarrollador
+aprieta más. Alt es la única excepción y sólo para las flechas: los aceleradores
+que esa regla protege son ⌘ en macOS, así que Alt+flecha no es el atajo de nadie
+más, y `Alt` sostenido es parte del vocabulario de esta herramienta —muestra la
+distancia entre la selección y el hover—, así que subir por el árbol mirando
+distancias es un flujo real. Alt con una *letra* sigue vetado: es mucho más
+probable que sea un atajo de la app de abajo.
 
 ---
 
@@ -614,21 +693,29 @@ el core lo dice en consola.
 Medido con esbuild sobre el bundle real (`pnpm --filter local-toolbar size`):
 
 ```
-bundle: 136.3 KB raw, 45.1 KB gzip (budget 48.0 KB)
+bundle: 147.0 KB raw, 49.5 KB gzip (budget 52.0 KB)
 ```
 
-**45.1 KB gzip**, contra un presupuesto derivado de medir Solid (4.5 KB) y bippy
+**49.5 KB gzip**, contra un presupuesto derivado de medir Solid (4.5 KB) y bippy
 (8.4 KB) por separado. El script falla el build si se pasa.
 
-El presupuesto subió a **48 KB** para dejarle lugar a los cinco instrumentos que
-todavía le faltan a la Fase 4. Sigue siendo un número que puede fallar el build,
-no una formalidad: se movió porque el bundle es exclusivo de desarrollo por la
-premisa central del proyecto —no hay "activar en producción"— y porque el único
-lugar donde ese peso importa es la extensión de browser, cuyos
-`host_permissions` en `apps/extension/manifest.json` son `localhost` y
-`127.0.0.1` únicamente. No inyecta nada en sitios de terceros; son los propios
-dev servers del usuario, y 48 KB gzip por loopback son del orden del
-milisegundo. Cargar los instrumentos bajo demanda en lugar de subir el techo no
+El presupuesto está en **52 KB**. Subió dos veces y por razones distintas: a 48 KB
+para dejarle lugar a los cinco instrumentos de la Fase 4, que ya aterrizaron, y de
+ahí a 52 KB para pagar una ronda de correcciones sobre código ya escrito. El
+argumento completo de esa segunda suba está en el comentario de
+`scripts/check-bundle-size.mjs` y no se repite acá; lo que sí conviene repetir es
+su conclusión, porque es la que gobierna la próxima vez: **el siguiente aumento no
+es un número, es el subproyecto de carga bajo demanda.** Cuánto queda libre hoy es
+una medición, no un número para citar de acá — corré el script.
+
+Sigue siendo un número que puede fallar el build, no una formalidad: se movió
+porque el bundle es exclusivo de desarrollo por la premisa central del proyecto
+—no hay "activar en producción"— y porque el único lugar donde ese peso importa es
+la extensión de browser, cuyos `host_permissions` en
+`apps/extension/manifest.json` son `localhost` y `127.0.0.1` únicamente. No
+inyecta nada en sitios de terceros; son los propios dev servers del usuario, y un
+bundle de este orden por loopback cuesta del orden del milisegundo. Cargar los
+instrumentos bajo demanda en lugar de subir el techo no
 es una opción disponible hoy: el build es un IIFE sin code splitting (así lo
 documenta el propio comentario sobre `axe-core` en `scripts/build.mjs`), y
 hacerlo para los módulos propios implicaría cambiar el formato de build, sumar
@@ -641,9 +728,10 @@ en tres contextos de carga distintos. Eso es un subproyecto, no un ajuste.
 
 Lo que se ejecutó, y su resultado.
 
-**80 tests unitarios** (11 en tokens, 69 en core), typecheck limpio en los tres
-paquetes. La lógica difícil —resolución con cancelación, filtrado de nombres,
-clasificación de rutas, formato— se testea en jsdom sin montar UI.
+**870 tests** (12 en tokens, 693 en core, 129 en el puente, 36 en la extensión),
+typecheck limpio en los cuatro paquetes. La lógica difícil —resolución con
+cancelación, filtrado de nombres, clasificación de rutas, formato— se testea en
+jsdom sin montar UI.
 
 **Comprobación en browser** contra el fixture React 19, porque unit tests con
 fibers sintéticos no prueban que la resolución funcione contra React real:

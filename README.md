@@ -378,8 +378,8 @@ solicitudes que le da a un agente acceso a una pestaña real.
 
 ## Estado
 
-El core, la extensión y el puente funcionan: 697 tests, typecheck limpio,
-45.1 KB gzip, y verificados contra dos apps React 19 reales — el playground y un
+El core, la extensión y el puente funcionan: 870 tests, typecheck limpio,
+49.5 KB gzip, y verificados contra dos apps React 19 reales — el playground y un
 portfolio con styled-components. El ciclo completo de comentarios está probado
 punta a punta: dejar uno en el navegador, leerlo desde una instancia de Claude
 Code por MCP, resolverlo, y ver el pin desaparecer de la página.

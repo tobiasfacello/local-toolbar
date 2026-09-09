@@ -169,40 +169,109 @@ server — which is where this tool runs.
 
 ### The daemon has no authentication
 
-It is bound to loopback and CORS now reflects only loopback origins, and
-state-changing routes refuse `cross-site` requests via `Sec-Fetch-Site`. Two
-gaps remain, both denial-of-service rather than disclosure:
+It is bound to loopback and CORS reflects only loopback origins, state-changing
+routes refuse `cross-site` requests via `Sec-Fetch-Site`, and a caller may now
+claim and settle only for its own origin.
+
+**The sentence that used to stand here said the remaining gaps were
+"denial-of-service rather than disclosure", and it was false.** `GET
+/requests?origin=X` compared `X` to nothing and `PUT /results` took no origin at
+all, so any other loopback page — Storybook, a docs server, another project's
+Vite — could claim the request an agent queued for `:5173` and settle it with an
+invented measurement, and the agent would go and edit the `file:line` in it. That
+is disclosure and forgery. It is fixed, and the correction is recorded rather than
+quietly overwritten: this file is read for reassurance, and false reassurance is
+the one thing it must never give.
+
+What remains:
 
 - A browser that sends no `Sec-Fetch-Site` at all — before Safari 16.4 or
   Firefox 90 — reopens the simple-`<img>` path. The code's comment justifies the
   absent header as "a client that is not a browser", which is optimistic rather
-  than wrong.
-- A page on `localhost` at **any port** sends `same-site` with no `Origin` for a
+  than wrong. Now that the origin comparison exists, such a browser also gets a
+  free pass on it, which is the same assumption doing more work.
+- ~~A page on `localhost` at **any port** sends `same-site` with no `Origin` for a
   bare `<img>`, so anything the developer's own dev server renders can still
-  consume a pending request. Same trust boundary as the npm path, and not
-  closable without authentication.
+  consume a pending request.~~ **Closed.** Every `fetch` carries an `Origin`, so a
+  `same-site` request without one is a subresource and fails the comparison rather
+  than skipping it. The trust boundary argument was right about who is behind that
+  request and wrong about there being nothing to compare.
+- An `/etc/hosts` alias on a publicly registrable TLD — `myapp.dev`,
+  `app.example.com` pointed at `127.0.0.1` — is denied, and the npm path does not
+  work on one. An `Origin` cannot separate it from the real site of that name and
+  there is nothing else here to ask, so this is a limitation rather than a bug. The
+  reserved TLDs people actually use for this (`.test`, `.local`, `.internal`) and
+  `*.localhost` are allowed.
 
-`http://foo.localhost` is *not* a hole: Chrome reports it as cross-site against
-`localhost`, and it fails the loopback origin test.
+`http://foo.localhost` used to be listed here as "not a hole" because it failed the
+loopback origin test. **It now passes it, deliberately.** Chrome still reports it as
+cross-site against `localhost`, which is what the `Sec-Fetch-Site` exception
+already covers; `.localhost` is reserved by RFC 6761 and resolvers map it to
+loopback, so a page served from one came from this machine.
+
+### Targeting one document out of an origin: what it does not cover
+
+`run_audit`, `inspect_element` and `measure_gap` take an optional `url` and the
+daemon filters at claim time. Three things it deliberately does not do:
+
+- Matching is on origin and path, ignoring query and fragment. Two tabs differing
+  only by query string are one document to this filter. Requiring them to match
+  would mean an agent naming a route it read in the source could never reach the tab
+  the user has open, which is the more common case by a wide margin.
+- `list_findings` is keyed by origin, so auditing a second route on one origin
+  replaces the first route's cached findings. The answer names the page it holds, so
+  this is visible rather than silent, but it is still one slot per origin.
+- A backgrounded tab does not poll at all (`document.visibilityState`), so
+  targeting a document whose tab is not in the foreground reports that nobody
+  answered. Correct — nothing is looking at that page — but the message says to open
+  a page that is already open.
 
 ### Queue residuals
 
-- Evicting a request that a browser has already claimed is not distinguished
-  from evicting an unclaimed one.
-- `params` on an incoming request are not validated against the tool's schema.
+- ~~Evicting a request that a browser has already claimed is not distinguished
+  from evicting an unclaimed one.~~ **Half closed.** Eviction now takes the oldest
+  *unanswered* entry: a `settled` one is an answer the browser already produced and
+  an `await` is about to collect, and discarding it made that caller wait out its
+  whole timeout to be told nobody answered work that had in fact been done.
+  `claimed`-but-unsettled is still not distinguished from untouched, which is the
+  weaker half of the original item — a claimed request is work in progress, not an
+  answer in hand.
+- `params` on an incoming `POST /requests` are still not validated against the
+  tool's schema. What is validated is the layer above: `inspect_element` and
+  `measure_gap` now check the `selector` and `to` their own schemas declare, so a
+  malformed tool call fails immediately with the real reason instead of burning the
+  15 s budget and being misread as "no tab open". A request posted straight over
+  HTTP still gets none of that.
 - Awaiting the same request id twice is not defined.
 - Settling a request after its timeout returns 404, which reads as an error
   rather than as "too late".
 
 ### Other
 
-- The extension relay trusts `payload.origin` from the page.
+- ~~The extension relay trusts `payload.origin` from the page.~~ **Fixed.** The
+  service worker takes the origin from `sender` — the browser's own account of the
+  frame the message came from, which page script cannot reach — and stamps it over
+  `payload.origin` on the claim and on the result. A relay that cannot tell who is
+  asking refuses rather than falling back to that claim; the page then reaches
+  loopback directly, where the browser stamps a real `Origin` for it.
 - The health backoff can now pause **ack** polling for up to about 30 s, not
   only request polling. New behaviour, worth watching before it is called
   correct.
-- `manifest.json` matches `*.localhost` while the origin regex denies it. The
+- ~~`manifest.json` matches `*.localhost` while the origin regex denies it. The
   extension always fetches from its service worker, so nothing depends on the
-  difference today.
+  difference today.~~ **The claim was only true of the extension path**, which is
+  the half that does not need the regex; the npm path on `http://app.localhost:3000`
+  was refused outright. The regex now allows it, and the mismatch has flipped
+  direction: the origin regex allows `127.0.0.2`, the private IPv4 ranges and
+  `.test`/`.local`/`.internal`, and `manifest.json` matches none of them. So on
+  those addresses the npm path works and the extension injects no content script at
+  all. Widening the manifest costs a fresh host-permission grant from every existing
+  user, which is why it was not done in the same pass.
+- A correlation id now rides on every bridge request, announced as a version on the
+  marker attribute (`data-local-toolbar-bridge="2"`) so an older relay and an older
+  page bundle each keep working against a newer counterpart. The residual is that
+  against an older half there is still no correlation, which is the behaviour that
+  half always had.
 
 ---
 
@@ -229,14 +298,17 @@ unobserved. The remaining 61 ms is `varReferences` calling `element.matches()`
 once per rule; making *that* cheap — indexing rules by selector, or asking the
 cascade a different question — is the real item, and it is not a threshold change.
 
-### A guide with nothing along it copies nothing, silently
+### ~~A guide with nothing along it copies nothing, silently~~ — fixed
 
-`copyGuide` returns `'manual'` for an empty report and `buildGuideReport`
-discards the outcome, so "Copiar la guía" on a guide no element aligns with does
+`copyGuide` returned `'manual'` for an empty report and `buildGuideReport`
+discarded the outcome, so "Copiar la guía" on a guide no element aligns with did
 nothing at all: no clipboard write, no toast. Found in the browser at x=400 on
 the playground, where the proximity test correctly reports zero (span containment
-used to report 43). The right answer is probably a toast saying the guide is
-alone rather than a report nobody asked for, but it is a decision, not a fix.
+used to report 43). `CopyOutcome` now separates `empty` from `manual` — "there was
+nothing to copy" is a different thing to say than "the clipboard refused it" — and
+one `announceCopy` says which, so no action can announce a success it did not get.
+The decision the item was waiting on went the way it guessed: a toast saying the
+guide is alone, not a report nobody asked for.
 
 ---
 

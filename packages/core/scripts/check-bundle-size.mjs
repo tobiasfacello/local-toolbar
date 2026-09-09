@@ -8,9 +8,11 @@ import { build } from 'esbuild';
  *
  * The limit exists so the browser extension stays viable injecting the overlay
  * — but `apps/extension/manifest.json`'s `host_permissions` are `localhost` and
- * `127.0.0.1` only, the user's own dev servers, never a third-party site. 48 KB
- * gzip over loopback costs about a millisecond, so there is no reason to keep
- * the ceiling tight for the extension's sake.
+ * `127.0.0.1` only, the user's own dev servers, never a third-party site. A
+ * bundle of this order over loopback costs about a millisecond, so there is no
+ * reason to keep the ceiling tight for the extension's sake. Deliberately not a
+ * figure: this paragraph outlived two raises, and a quoted one would have gone
+ * stale at each.
  *
  * Loading instruments on demand instead of raising the ceiling isn't available
  * either: this build has no code splitting (see the axe-core comment below),
