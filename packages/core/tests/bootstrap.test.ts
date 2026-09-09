@@ -321,6 +321,34 @@ describe('mountOverlay', () => {
 		expect(event.defaultPrevented).toBe(false);
 	});
 
+	it('lets the arrows through with Alt held, and still refuses a letter', () => {
+		// `Alt (sostenido)` is part of this tool's own vocabulary — it shows the
+		// distance between the selection and the hover — so holding Alt to watch
+		// distances while arrowing up the tree is a real workflow, and the guard
+		// against browser accelerators swallowed it: on macOS those are ⌘-based, so
+		// Alt+arrow is nobody else's binding. A letter with Alt is the opposite bet
+		// and stays guarded.
+		mount();
+		press('a', { altKey: true });
+
+		const up = new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, cancelable: true });
+		document.dispatchEvent(up);
+		expect(up.defaultPrevented).toBe(true);
+
+		const down = new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, cancelable: true });
+		document.dispatchEvent(down);
+		expect(down.defaultPrevented).toBe(true);
+
+		const letter = new KeyboardEvent('keydown', { key: 'r', altKey: true, cancelable: true });
+		document.dispatchEvent(letter);
+		expect(letter.defaultPrevented).toBe(false);
+
+		// And the modifiers the guard is actually for stay refused on the arrows too.
+		const meta = new KeyboardEvent('keydown', { key: 'ArrowUp', metaKey: true, cancelable: true });
+		document.dispatchEvent(meta);
+		expect(meta.defaultPrevented).toBe(false);
+	});
+
 	it('claims R and X only once the inspector is on, like every other bare letter here', () => {
 		mount();
 		// No `press('a', { altKey: true })` first: the switch that owns these two

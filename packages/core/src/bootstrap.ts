@@ -3,7 +3,7 @@ import type { Fiber } from 'bippy';
 import { getOwnerStack, getSource } from 'bippy/source';
 import { createEffect, createRoot, createSignal, onCleanup } from 'solid-js';
 import { captureRegion } from './actions/capture-region.js';
-import { copyContexts, copyFindings, copyGuide } from './actions/copy.js';
+import { copyContexts, copyFindings, copyGuide, copyText, type CopyOutcome } from './actions/copy.js';
 import { createEventFreeze } from './actions/freeze.js';
 import { openInEditor } from './actions/open-file.js';
 import { pickColor } from './actions/pick-color.js';
@@ -479,7 +479,11 @@ const mountUi = (options: MountOptions): (() => void) => {
 			offBy: guideOffset(guide, rects[index]),
 		}));
 
-		void copyGuide(guide, along);
+		announceCopy(await copyGuide(guide, along), {
+			done: 'Guía copiada con sus elementos alineados',
+			empty: 'Ningún elemento se alinea con esta guía — no hay nada que copiar',
+			failed: 'No se pudo copiar la guía — quedó en la consola',
+		});
 	};
 
 	// ------------------------------------------------------------ region capture
@@ -773,6 +777,22 @@ const mountUi = (options: MountOptions): (() => void) => {
 		setPanel('findings');
 	};
 
+	/**
+	 * What the audit panel shows, and therefore what copying the audit copies.
+	 *
+	 * `activeKind` is null on the "Todos" tab, which `visible()` alone would also
+	 * let through any lingering Open Graph findings from an earlier `O` — the audit
+	 * only ever means its own three kinds. ⌘⇧C and the palette's copy row used
+	 * `findings.visible()` raw while the panel filtered, so the clipboard and the
+	 * list on screen disagreed about what "the findings" are.
+	 */
+	const auditFindings = (): Finding[] => {
+		const visible = findings.visible();
+		return findings.activeKind() === null
+			? visible.filter((finding) => AUDIT_KINDS.includes(finding.kind))
+			: visible;
+	};
+
 	/** `findings.countFor` scoped to what `A` runs — null sums every audited kind, for the "Todos" tab. */
 	const auditCountFor = (kind: FindingKind | null): number =>
 		kind === null
@@ -895,10 +915,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 		const background = hovered?.isConnected ? sampleColor(hovered).background : null;
 		const ratio = background ? Math.round(contrastRatio(value, background) * 100) / 100 : null;
 		const text = background && ratio !== null ? `color — ${value} sobre ${background} (${ratio}:1)` : value;
-		void navigator.clipboard?.writeText(text).catch(() => {
-			console.info(`[local-toolbar] ${text}`);
+		announceCopy(await copyText(text), {
+			done: `Color copiado — ${value}`,
+			failed: `No se pudo copiar ${value} — quedó en la consola`,
 		});
-		announce(`Color copiado — ${value}`);
 	};
 
 	const setCommenting = (on: boolean): void => {
@@ -929,6 +949,32 @@ const mountUi = (options: MountOptions): (() => void) => {
 		// turns `capturingRegion` off, but a drag already in flight needs its own
 		// local state — and any pending click suppression — cleared too.
 		abandonRegionCapture();
+	};
+
+	interface CopyMessages {
+		/** Said when the text reached the clipboard, by either path. */
+		done: string;
+		/** Said when every clipboard path refused; `copy.ts` has already logged the text. */
+		failed: string;
+		/** Said when there was nothing to copy. Falls back to `failed` for a caller that cannot produce it. */
+		empty?: string;
+	}
+
+	/**
+	 * Says what a copy actually did, in one place.
+	 *
+	 * Two actions were each getting this wrong in their own direction, which is
+	 * what makes it worth one helper rather than two fixes: `pickColorAction`
+	 * announced `Color copiado` whether or not the clipboard took it, and
+	 * `buildGuideReport` announced nothing at all when the guide had nothing
+	 * aligned to it — the user pressed copy, nothing happened, and nothing said so.
+	 * An action that reports a success it did not achieve is the same defect as an
+	 * auditor that reports a problem that is not there.
+	 */
+	const announceCopy = (outcome: CopyOutcome, messages: CopyMessages): void => {
+		if (outcome === 'empty') announce(messages.empty ?? messages.failed);
+		else if (outcome === 'manual') announce(messages.failed);
+		else announce(messages.done);
 	};
 
 	const announce = (message: string): void => {
@@ -1114,7 +1160,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 		hasSource: () => Boolean(store.context()?.source),
 		copyContext: actions.copyContext,
 		hasContext: () => store.selection().length > 0 || store.context() !== null,
-		copyFindings: () => void copyFindings(findings.visible()),
+		copyFindings: () => void copyFindings(auditFindings()),
 		selectionCount: () => store.selection().length,
 		clearSelection: () => store.clearSelection(),
 		hide: () => {
@@ -1287,9 +1333,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 		// to copy with nothing. Having something to give is what earns the key.
 		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c' && !typing(event)) {
 			if (event.shiftKey) {
-				if (findings.visible().length === 0) return;
+				const copying = auditFindings();
+				if (copying.length === 0) return;
 				event.preventDefault();
-				void copyFindings(findings.visible());
+				void copyFindings(copying);
 				return;
 			}
 			if (store.selection().length === 0 && store.context() === null) return;
@@ -1304,17 +1351,20 @@ const mountUi = (options: MountOptions): (() => void) => {
 		// or as the palette's own row navigation, and letting the inspector claim
 		// them first swallowed the keystroke before either place saw it.
 		if (!store.active() || typing(event)) return;
-		// Every binding below is a bare key, so a held modifier means the
+		// Every binding below is a bare key, so a held modifier normally means the
 		// combination belongs to the browser or to the host app. Without this the
 		// switch read ⌘R as `r` and toggled the rulers instead of reloading the dev
 		// server, and ⌘S armed a region capture instead of saving — eight keys
-		// including the two a developer presses most. Same three-modifier test the
-		// `?`/`O` block above already applies, so the rule is uniform rather than
-		// nearly uniform. The one thing it costs is walking the tree with the
-		// arrows while Alt is held to keep a comparison live; the comparison is
-		// taken from whatever is hovered when Alt goes down, so navigating first
-		// and holding Alt afterwards reaches the same place.
-		if (event.metaKey || event.ctrlKey || event.altKey) return;
+		// including the two a developer presses most.
+		if (event.metaKey || event.ctrlKey) return;
+		// Alt is the one exception, and only for the arrows. The accelerators this
+		// guard exists to protect are ⌘-based on macOS, so Alt+arrow is nobody
+		// else's binding — while `Alt (sostenido)` is part of this tool's own
+		// vocabulary, showing the distance between the selection and the hover, so
+		// holding Alt to watch distances while arrowing up the tree is a real
+		// workflow. A *letter* with Alt is the opposite bet: far more likely to be a
+		// host app's own shortcut than a deliberate press here, so it stays guarded.
+		if (event.altKey && event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
 
 		switch (event.key) {
 			case 'Escape': {
@@ -1599,15 +1649,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 			{
 				panel,
 				close: () => setPanel('none'),
-				findings: () => {
-					const visible = findings.visible();
-					// `activeKind` is null on the "Todos" tab, which `visible()` alone
-					// would also let through any lingering Open Graph findings from an
-					// earlier `O` — the audit only ever means its own three kinds.
-					return findings.activeKind() === null
-						? visible.filter((finding) => AUDIT_KINDS.includes(finding.kind))
-						: visible;
-				},
+				findings: auditFindings,
 				activeKind: findings.activeKind,
 				setActiveKind: findings.setActiveKind,
 				countFor: auditCountFor,
