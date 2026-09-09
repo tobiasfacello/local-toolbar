@@ -28,6 +28,13 @@ export const createSheet = (root: ShadowRoot, options: SheetOptions): HTMLDivEle
 	const sheet = element('div', 'lt-sheet');
 	sheet.hidden = true;
 	sheet.setAttribute('role', 'dialog');
+	// A `role="dialog"` with no accessible name is announced as "dialog" and
+	// nothing else, which is what all three sheets did — in a tool whose own job
+	// includes auditing accessibility. The title is already the name a person
+	// reads, so it is the name a screen reader should hear; `aria-label` rather
+	// than `aria-labelledby` because all three sheets live in the same shadow root
+	// and pointing at the `h2` would mean minting unique ids for it.
+	sheet.setAttribute('aria-label', options.title);
 
 	const close = element('button', 'lt-icon-button');
 	close.type = 'button';

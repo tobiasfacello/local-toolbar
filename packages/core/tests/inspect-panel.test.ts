@@ -44,6 +44,19 @@ describe('createInspectPanel', () => {
 		expect(text).toContain('21');
 	});
 
+	it('gives the dialog an accessible name, since the shell is shared by all three sheets', () => {
+		// `role="dialog"` with no `aria-label` and no `aria-labelledby` is announced
+		// as "dialog" and nothing else. The command palette had a name; the three
+		// sheets did not, which the shared shell now fixes in one place.
+		const root = mount();
+		createRoot(() => {
+			createInspectPanel({ panel: () => 'inspect', close: () => {}, reading: () => null }, root);
+		});
+
+		const sheet = root.querySelector<HTMLElement>('[role="dialog"]');
+		expect(sheet?.getAttribute('aria-label')).toBe('Inspección');
+	});
+
 	it('stays hidden when another panel is open', () => {
 		const root = mount();
 		createRoot(() => {
