@@ -55,14 +55,48 @@ does not fire — that scale *is* enumerated — and the page reports **nine**
 off-scale findings, all false. They rest on two pre-existing weaknesses the old
 over-eager suppression happened to hide:
 
-- `offScaleValues` cannot see through `calc(var(--x) * -1)`, so a negative
-  gutter margin reads as an arbitrary value (three of the nine).
+- ~~`offScaleValues` cannot see through `calc(var(--x) * -1)`, so a negative
+  gutter margin reads as an arbitrary value (three of the nine).~~ **Fixed.** The
+  index is now asked about the edge's magnitude, which is the policy the comment
+  above the check already stated: a `-24px` margin pulled from a `--space-6` is on
+  the scale, and the browser has already resolved the `calc` to px by the time
+  `readBoxModel` sees it. The finding still quotes the signed value.
 - `byName` holds one value per token name, so a token redefined in a narrower
   scope loses the other value; six `.btn` 6px paddings are flagged because the
   value they match was overwritten (six of the nine).
 
-Fix those two and Bootstrap goes quiet on its own, without touching the
-suppression rule. That is the order to do it in.
+Fix the second and Bootstrap goes quiet on its own, without touching the
+suppression rule.
+
+### A gradient or an image behind the text means no contrast reading at all
+
+`sampleColor` answers a reading with `contrast: null` and a reason whenever the
+climb meets a `background-image` it cannot sample, rather than falling back to the
+white a browser paints under an unstyled document. That fallback was reporting
+white text on a gradient hero as `#ffffff sobre #ffffff (1:1)`, badged critical —
+a failure that exists nowhere on the page.
+
+The cost is real and accepted: a page whose `<body>` carries any background image
+loses the reading for every element with a transparent background, because the
+image genuinely does decide what is behind the text and nothing here can say what.
+Sampling the composited pixel would answer it properly, which means either
+`captureElement`'s extension channel or a canvas rasterisation of a gradient's own
+stops — a subproject, not a threshold.
+
+`parseCssColor` reads `oklch()`, `oklab()`, `lch()`, `lab()`, `color(srgb …)` and
+`color(srgb-linear …)`. Everything else `color()` can name — `display-p3` most
+plausibly — needs a matrix per space and answers null instead, which now costs a
+missing number rather than a wrong one.
+
+### `nearMissAlignments` compares only a container's first 32 children
+
+The comparison is O(n²) and was unbounded: a 500-row table is 124,750 `relate`
+calls in one synchronous scan. The layout tool says so through the same
+`unavailable` channel it uses for a generated spacing scale, naming how many
+containers were truncated. What it cannot do is sample: a misalignment that only
+appears at row 400 is invisible. Nothing measured suggests that shape exists in
+hand-authored markup, and a generated list repeats one bug rather than hiding it
+past the cap.
 
 ### `offScaleValues` still counts user-agent defaults as authored
 
@@ -73,6 +107,15 @@ false positives.
 
 The real fix is distinguishing what the author wrote from what the browser
 supplied, which is separate work and not a threshold change.
+
+Moving the check out of the sibling-pair loop and onto every rendered element made
+this **two findings worse** on that page, measured: the `<button class="icon-only">`
+was previously skipped for having no sibling to compare against, and now reports
+its user-agent `padding-left: 6px` and `padding-right: 6px`. Both are this same
+class of false positive, and both are the price of the check no longer excluding an
+only child silently — 15 → 17 layout findings on the playground, with no true
+positive gained or lost. Whoever fixes the author-versus-user-agent distinction
+closes eleven of the seventeen at once.
 
 ### CSS nesting is invisible to `via` resolution
 
@@ -106,8 +149,15 @@ input.
   list per selector rather than summing across it, and scores `:where()` at zero
   and `:is()`/`:not()`/`:has()` at their most specific argument — both were real
   cascade inversions, on framework preflight and on `@tailwindcss/typography`.
-  What is left is genuine approximation: an escaped identifier, `:nth-child(2 of
-  .a)`, and a `::name` or `,` inside a quoted attribute value.
+  An escaped identifier used to be on this list and was the worst item on it: a
+  `\:` inside one class counted as an extra pseudo-class, so `.md\:text-sm`
+  scored 200 against a spec-correct 100 and `.lg\:hover\:text-xl` 300 — every
+  Tailwind variant and arbitrary-value utility over-scored, which is the whole
+  vocabulary of the target ecosystem. `columnsOf` is now one left-to-right pass
+  rather than a regex per column, which fixed that and the double-counted
+  attribute value together, and made the class column's floor at zero
+  unnecessary. What is left is genuine approximation: `:nth-child(2 of .a)`, and a
+  `]` or a `,` inside a quoted attribute value.
 
 Note that minification hides the preflight case: lightningcss splits the
 selector list into separate rules, so the defect appears on an unminified dev
