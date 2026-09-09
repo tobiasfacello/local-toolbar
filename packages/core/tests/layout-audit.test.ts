@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createLayoutTool, inconsistentGaps, nearMissAlignments, offScaleValues } from '../src/diagnostics/layout.js';
+import {
+	createLayoutTool,
+	inconsistentGaps,
+	MAX_COMPARED,
+	nearMissAlignments,
+	offScaleValues,
+} from '../src/diagnostics/layout.js';
 import type { Finding } from '../src/diagnostics/types.js';
 import { readTokens } from '../src/measure/tokens.js';
 import type { Rect } from '../src/measure/types.js';
@@ -17,6 +23,23 @@ describe('nearMissAlignments', () => {
 
 		expect(found).toHaveLength(1);
 		expect(found[0]).toMatchObject({ edge: 'left', offBy: 3, indexA: 0, indexB: 1 });
+	});
+
+	it('stops comparing past MAX_COMPARED siblings', () => {
+		// Uncapped this is O(n²) `relate` calls in one synchronous scan: a 500-row
+		// table is 124,750 of them, enough to block the main thread until
+		// `run_audit` answers that the tab is "still working". Every rect here
+		// near-misses every other on `left`, so an uncapped pass reports one pair per
+		// combination and a capped one reports only the combinations it looked at.
+		const many = Array.from({ length: MAX_COMPARED + 8 }, (_, index) => rect(index % 2 === 0 ? 0 : 3, index * 60));
+
+		// Only the pairs whose lefts differ near-miss — two rects at the same left
+		// align exactly — so a pass over the first n reports (n/2)² of them. Capped
+		// that is 256 against the 400 an uncapped pass over all 40 would report.
+		const found = nearMissAlignments(many);
+
+		expect(found).toHaveLength((MAX_COMPARED / 2) ** 2);
+		expect(found.every((miss) => miss.indexB < MAX_COMPARED)).toBe(true);
 	});
 
 	it('says nothing about an exact alignment', () => {
@@ -176,6 +199,22 @@ describe('offScaleValues', () => {
 		// says whether anybody chose it.
 		expect(offScaleValues({ top: -20, right: 0, bottom: 0, left: 0 }, 'margin', index)).toEqual([
 			{ side: 'top', property: 'margin', value: '-20px' },
+		]);
+	});
+
+	it('finds the token for a negative margin whose magnitude is on the scale', () => {
+		// A pulled-up card, a negative gutter, a bleed grid: `-24px` was queried
+		// against a `byValue` that holds `24px`, matched nothing, and was reported
+		// off-scale — contradicting the policy the comment two lines above it states
+		// verbatim, and doing it even where the token *is* indexed.
+		expect(offScaleValues({ top: 0, right: 0, bottom: 0, left: -24 }, 'margin', index)).toEqual([]);
+	});
+
+	it('still reports a negative margin that is genuinely off the scale', () => {
+		// The other half: making the lookup unsigned must not silence the finding,
+		// and the value the reader is shown stays the one the CSS says.
+		expect(offScaleValues({ top: 0, right: 0, bottom: 0, left: -13 }, 'margin', index)).toEqual([
+			{ side: 'left', property: 'margin', value: '-13px' },
 		]);
 	});
 
@@ -355,6 +394,91 @@ describe('createLayoutTool', () => {
 
 		return { scale: emitted.filter((finding) => finding.id.startsWith('layout:scale:')), skipped };
 	};
+
+	it('gives distinct ids to two identical containers, and the same ids on a re-scan', async () => {
+		// Two sibling icon grids, structurally identical: `previewElement` answers
+		// `<div class="row" />` for both, so a content-derived id collapsed the two
+		// real problems onto one row whose `element` pointed at the last container —
+		// clicking it scrolled to the wrong instance.
+		styleSheet(':root { --space-3: 24px; }');
+
+		const grids = [0, 400].map((offset) => {
+			const row = document.createElement('div');
+			row.className = 'row';
+			for (const left of [0, 60]) {
+				const box = document.createElement('div');
+				box.className = 'box';
+				box.style.paddingTop = '22px';
+				stubRect(box, { left: offset + left, top: 0, width: 50, height: 50 });
+				row.append(box);
+			}
+			stubRect(row, { left: offset, top: 0, width: 110, height: 50 });
+			return row;
+		});
+		document.body.append(...grids);
+
+		const excludeHost = document.createElement('div');
+		const run = async (): Promise<string[]> => {
+			const emitted: Finding[] = [];
+			await createLayoutTool({ excludeHost }).start((batch) => emitted.push(...batch));
+			return emitted.filter((finding) => finding.id.startsWith('layout:scale:')).map((finding) => finding.id);
+		};
+
+		const first = await run();
+
+		expect(first).toHaveLength(4);
+		expect(new Set(first).size).toBe(4);
+		// The other half of the `Finding.id` contract: nothing changed, so the ids
+		// must not either, or `merge` appends a second copy of every finding.
+		expect(await run()).toEqual(first);
+	});
+
+	it('measures the spacing of an only child and of a small element', async () => {
+		// Nested inside the sibling-pair loop, `children.length < 2` and
+		// `MIN_SIZE >= 8` excluded both of these from what is meant to be a
+		// per-element check — silently, with no note saying the check had not run.
+		styleSheet(':root { --space-3: 24px; }');
+
+		const alone = document.createElement('aside');
+		alone.style.paddingLeft = '22px';
+		stubRect(alone, { left: 0, top: 0, width: 200, height: 40 });
+		const only = document.createElement('p');
+		stubRect(only, { left: 0, top: 0, width: 200, height: 40 });
+		alone.append(only);
+
+		const hairline = document.createElement('div');
+		hairline.style.marginTop = '22px';
+		stubRect(hairline, { left: 0, top: 80, width: 200, height: 2 });
+
+		document.body.append(alone, hairline);
+
+		const excludeHost = document.createElement('div');
+		const emitted: Finding[] = [];
+		await createLayoutTool({ excludeHost }).start((batch) => emitted.push(...batch));
+		const scales = emitted.filter((finding) => finding.id.startsWith('layout:scale:'));
+
+		expect(scales.map((finding) => finding.element)).toContain(alone);
+		expect(scales.map((finding) => finding.element)).toContain(hairline);
+	});
+
+	it('says it only compared the first MAX_COMPARED siblings, rather than going quiet', async () => {
+		const container = document.createElement('div');
+		for (let index = 0; index < MAX_COMPARED + 4; index += 1) {
+			const child = document.createElement('div');
+			stubRect(child, { left: 0, top: index * 60, width: 50, height: 50 });
+			container.append(child);
+		}
+		document.body.append(container);
+
+		const excludeHost = document.createElement('div');
+		const skipped: string[] = [];
+		await createLayoutTool({ excludeHost, onSuppressed: (reason) => skipped.push(reason) }).start(
+			() => {},
+		);
+
+		expect(skipped).toHaveLength(1);
+		expect(skipped[0]).toContain(`${MAX_COMPARED}`);
+	});
 
 	it('reports the scale on a page that enumerates one and multiplies something else', async () => {
 		// Bootstrap 5's `.row` on a page with a scale of its own. Suppressing here

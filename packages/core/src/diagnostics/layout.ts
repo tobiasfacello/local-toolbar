@@ -1,5 +1,5 @@
-import { pageElements } from '../engine/page-elements.js';
-import { previewElement } from '../engine/preview.js';
+import { isRendered, pageElements } from '../engine/page-elements.js';
+import { elementPath, previewElement } from '../engine/preview.js';
 import { readBoxModel } from '../measure/box-model.js';
 import { relate } from '../measure/distance.js';
 import { readTokens, tokenFor, type TokenIndex } from '../measure/tokens.js';
@@ -40,6 +40,19 @@ const HORIZONTAL_EDGES = new Set(['left', 'right', 'center-x']);
 const VERTICAL_EDGES = new Set(['top', 'bottom', 'center-y']);
 
 /**
+ * How many of a container's children get compared pairwise.
+ *
+ * The comparison is O(n²) `relate` calls and nothing bounded it: a 500-row table
+ * is 124,750 of them inside one synchronous scan, which blocks the main thread
+ * long enough that `run_audit` answers "still working" about a page that is merely
+ * being measured. Thirty-two covers every hand-authored row, grid and nav; past it
+ * the population is generated, where a misalignment is one bug repeated rather
+ * than five hundred separate findings, and the first thirty-two children carry it
+ * as well as all of them do.
+ */
+export const MAX_COMPARED = 32;
+
+/**
  * At most one horizontal and one vertical finding per pair.
  *
  * Two same-sized siblings shifted a few pixels near-miss on left, right and
@@ -53,8 +66,9 @@ const VERTICAL_EDGES = new Set(['top', 'bottom', 'center-y']);
  */
 export const nearMissAlignments = (rects: Rect[]): NearMiss[] => {
 	const found: NearMiss[] = [];
-	for (let a = 0; a < rects.length; a += 1) {
-		for (let b = a + 1; b < rects.length; b += 1) {
+	const limit = Math.min(rects.length, MAX_COMPARED);
+	for (let a = 0; a < limit; a += 1) {
+		for (let b = a + 1; b < limit; b += 1) {
 			const alignments = relate(rects[a], rects[b], MAX_OFFSET).alignments.filter(
 				(alignment) => alignment.offBy >= MIN_OFFSET,
 			);
@@ -176,8 +190,14 @@ export const offScaleValues = (
 		// Magnitude, not the signed value: a negative margin is as deliberate as
 		// a positive one, and only its size says whether anybody chose it.
 		if (Math.abs(size) < MIN_EDGE) continue;
-		const value = `${size}px`;
-		if (tokenFor(index, value, property) === null) found.push({ side, property, value });
+		// The same policy applied to the lookup, which is where it was being
+		// contradicted: `byValue` holds `24px`, so a `margin-left: -24px` pulled
+		// from a declared `--space-6` was queried as `-24px`, matched nothing and
+		// was reported off-scale. The finding still quotes what the CSS says — the
+		// index is asked about the size, the reader is told about the value.
+		if (tokenFor(index, `${Math.abs(size)}px`, property) === null) {
+			found.push({ side, property, value: `${size}px` });
+		}
 	}
 	return found;
 };
@@ -222,16 +242,21 @@ export const createLayoutTool = ({
 	async start(emit) {
 		const scan = (): void => {
 			const index = readTokens(view.document, view);
+			// Collected rather than announced one at a time: `markUnavailable` holds
+			// one reason per tool, so a second call would silently replace the first
+			// on a page that hits both.
+			const suppressed: string[] = [];
 			// Says what was measured — this page multiplies this token, and no other
 			// token carries a step of its spacing — rather than what that implies
 			// about the design system, which the stylesheet cannot settle.
 			if (index.spaceBase !== null) {
-				onSuppressed?.(
+				suppressed.push(
 					`no revisó la escala de espaciado: la página la calcula multiplicando ` +
 						`var(${index.spaceBase}), y una escala generada así no se puede enumerar`,
 				);
 			}
 			const findings: Finding[] = [];
+			let crowded = 0;
 
 			for (const container of pageElements(view.document.body, excludeHost)) {
 				const children = Array.from(container.children).filter((child) => {
@@ -240,13 +265,17 @@ export const createLayoutTool = ({
 					return rect.width >= MIN_SIZE && rect.height >= MIN_SIZE;
 				});
 				if (children.length < 2) continue;
+				if (children.length > MAX_COMPARED) crowded += 1;
 
 				const rects = children.map(toRect);
 
 				for (const miss of nearMissAlignments(rects)) {
 					const element = children[miss.indexB];
 					findings.push({
-						id: `layout:align:${miss.edge}:${previewElement(container)}:${miss.indexA}:${miss.indexB}`,
+						// Both elements, because the finding is about the pair: the same
+						// element near-misses several siblings on the same edge, and the
+						// container it happens to sit in is not what identifies either.
+						id: `layout:align:${miss.edge}:${elementPath(children[miss.indexA])}:${elementPath(element)}`,
 						kind: 'layout',
 						title: `Alineación por ${miss.offBy}px`,
 						detail:
@@ -266,7 +295,7 @@ export const createLayoutTool = ({
 					for (const gap of inconsistentGaps(rects)) {
 						const element = children[gap.index + 1];
 						findings.push({
-							id: `layout:gap:${previewElement(container)}:${gap.index}`,
+							id: `layout:gap:${elementPath(element)}`,
 							kind: 'layout',
 							title: `Separación de ${gap.value}px entre ${gap.expected}px`,
 							detail:
@@ -282,27 +311,44 @@ export const createLayoutTool = ({
 					}
 				}
 
-				for (const [childIndex, child] of children.entries()) {
-					const box = readBoxModel(child, view);
-					for (const off of [
-						...offScaleValues(box.edges.padding, 'padding', index),
-						...offScaleValues(box.edges.margin, 'margin', index),
-					]) {
-						findings.push({
-							id: `layout:scale:${off.property}:${off.side}:${previewElement(container)}:${childIndex}`,
-							kind: 'layout',
-							title: `${off.property}-${off.side}: ${off.value} fuera de la escala`,
-							detail: `${off.value} no corresponde a ningún token declarado en la página.`,
-							element: child,
-							preview: previewElement(child),
-							context: null,
-							severity: 'minor',
-							magnitude: null,
-							data: off,
-						});
-					}
+			}
+
+			// A pass of its own, over every rendered element rather than over the
+			// children of containers that qualified for the pairwise comparison
+			// above. Nested inside that loop, `children.length < 2` and
+			// `MIN_SIZE >= 8` silently excluded an only child and every small element
+			// from what is meant to be a per-element check — a spacing decision is
+			// one whether or not the element has a sibling to line up with.
+			for (const element of pageElements(view.document.body, excludeHost)) {
+				if (!isRendered(element)) continue;
+				const box = readBoxModel(element, view);
+				for (const off of [
+					...offScaleValues(box.edges.padding, 'padding', index),
+					...offScaleValues(box.edges.margin, 'margin', index),
+				]) {
+					findings.push({
+						id: `layout:scale:${off.property}:${off.side}:${elementPath(element)}`,
+						kind: 'layout',
+						title: `${off.property}-${off.side}: ${off.value} fuera de la escala`,
+						detail: `${off.value} no corresponde a ningún token declarado en la página.`,
+						element,
+						preview: previewElement(element),
+						context: null,
+						severity: 'minor',
+						magnitude: null,
+						data: off,
+					});
 				}
 			}
+
+			if (crowded > 0) {
+				suppressed.push(
+					`comparó sólo los primeros ${MAX_COMPARED} hermanos en ${crowded} ` +
+						`contenedor${crowded === 1 ? '' : 'es'}: la comparación es de a pares, ` +
+						`y sin tope una lista larga congela la pestaña`,
+				);
+			}
+			if (suppressed.length > 0) onSuppressed?.(suppressed.join('; '));
 
 			emit(findings);
 		};
