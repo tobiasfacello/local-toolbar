@@ -39,26 +39,89 @@ interface Candidate {
 	important: boolean;
 }
 
-/** `::x`, plus the four one-colon spellings the originals still answer to. */
-const PSEUDO_ELEMENT = /::[\w-]+|:(?:before|after|first-line|first-letter)\b/g;
+/** The four one-colon spellings the original pseudo-elements still answer to. */
+const LEGACY_PSEUDO_ELEMENTS = new Set(['before', 'after', 'first-line', 'first-letter']);
+
+/** What an unescaped character may contribute to an identifier. */
+const IDENTIFIER = /[\w-]/;
+
+/** The characters that end one compound selector and start the next. */
+const COMBINATOR = /[\s>+~]/;
 
 /**
  * Counts the three specificity columns of a selector holding no functional
  * pseudo-class — `scoreOf` strips those out before calling this.
  *
- * A pseudo-element is counted where the spec puts it, the element column,
- * rather than as a class. The class column is floored at zero because the two
- * counts are independent regexes over the same string: `[title="::a ::b"]` is
- * one class and two apparent pseudo-elements, and a negative score never
- * cleared `specificityOf`'s sentinel, so the one selector that actually
- * matched was discarded in favour of one that did not.
+ * One left-to-right pass rather than a regex per column, because the columns are
+ * not independent and two regexes over the same string count some characters
+ * twice. A `\` consumes the next character, which then belongs to the identifier
+ * around it and is neither a combinator nor a class marker: `.md\:text-sm` is
+ * **one** class, and counting the escaped colon as a second pseudo-class scored
+ * every Tailwind variant and arbitrary-value utility 100 too high per escape —
+ * enough to invert the cascade against a hand-written rule and have the audit
+ * recommend tokenising CSS that already goes through the token. `[title="::a
+ * ::b"]` is likewise one class and no pseudo-element. Flooring the total at zero
+ * only hid the second of those, and could not have fixed either.
+ *
+ * A pseudo-element is counted where the spec puts it, the element column. A
+ * pseudo-class's argument list is skipped rather than descended, so
+ * `:nth-child(2 of .a)` scores as the one pseudo-class it is — the same
+ * approximation `scoreOf` already makes for everything it does not special-case.
  */
 const columnsOf = (selector: string): number => {
-	const ids = (selector.match(/#[\w-]+/g) ?? []).length;
-	const pseudoElements = (selector.match(PSEUDO_ELEMENT) ?? []).length;
-	const named = (selector.match(/\.[\w-]+|\[[^\]]+\]|:[\w-]+/g) ?? []).length;
-	const elements = (selector.match(/(?:^|[ >+~])([a-zA-Z][\w-]*)/g) ?? []).length + pseudoElements;
-	return ids * 10000 + Math.max(0, named - pseudoElements) * 100 + elements;
+	let ids = 0;
+	let classes = 0;
+	let elements = 0;
+	let index = 0;
+	// Whether the next identifier opens a compound — and is therefore a type
+	// selector — rather than continuing one already being read.
+	let fresh = true;
+
+	const skipIdentifier = (): void => {
+		while (index < selector.length) {
+			if (selector[index] === '\\') index += 2;
+			else if (IDENTIFIER.test(selector[index])) index += 1;
+			else break;
+		}
+	};
+
+	while (index < selector.length) {
+		const character = selector[index];
+		if (character === '#' || character === '.') {
+			index += 1;
+			skipIdentifier();
+			if (character === '#') ids += 1;
+			else classes += 1;
+			fresh = false;
+		} else if (character === '[') {
+			while (index < selector.length && selector[index] !== ']') {
+				index += selector[index] === '\\' ? 2 : 1;
+			}
+			index += 1;
+			classes += 1;
+			fresh = false;
+		} else if (character === ':') {
+			const doubled = selector[index + 1] === ':';
+			index += doubled ? 2 : 1;
+			const start = index;
+			skipIdentifier();
+			if (doubled || LEGACY_PSEUDO_ELEMENTS.has(selector.slice(start, index))) elements += 1;
+			else classes += 1;
+			if (selector[index] === '(') index = closeOf(selector, index) + 1;
+			fresh = false;
+		} else if (fresh && (character === '\\' || IDENTIFIER.test(character))) {
+			skipIdentifier();
+			elements += 1;
+			fresh = false;
+		} else {
+			// `*` contributes nothing and neither does anything this pass does not
+			// model; a combinator only says the next identifier opens a compound.
+			if (COMBINATOR.test(character)) fresh = true;
+			index += 1;
+		}
+	}
+
+	return ids * 10000 + classes * 100 + elements;
 };
 
 /** The pseudo-classes whose specificity is their arguments', not their own. */
@@ -101,9 +164,8 @@ const closeOf = (selector: string, open: number): number => {
  * the sum of its arguments, `.prose :where(p):not(:where([class~="not-prose"],
  * [class~="not-prose"] *))` scored 600 against a `.text-sm`'s 100 and won.
  *
- * What stays approximate is everything a parser would be needed for: an escaped
- * identifier, `:nth-child(2 of .a)`, and any `::name` or `,` inside a quoted
- * attribute value.
+ * What stays approximate is everything a parser would be needed for:
+ * `:nth-child(2 of .a)`, and a `]` or a `,` inside a quoted attribute value.
  */
 const scoreOf = (selector: string): number => {
 	const functional = FUNCTIONAL.exec(selector);
@@ -240,57 +302,73 @@ export const readStyleRules = (root: Document, view: Window): FlatRule[] => {
  * wrongly get credited. A literal winner also blocks inheritance exactly like
  * a `var()` one does, so the ancestor walk stops at the first ancestor that
  * declares the property at all, not the first that names a token.
+ *
+ * All five properties are ranked in one pass over the rules per ancestor rather
+ * than one pass each. The rule list is the same for all five, and `node.matches`
+ * and `specificityOf` — the two expensive calls — answer the same question
+ * whichever property is being looked for, so scanning per property paid for both
+ * five times over. On a 6,000-rule page that was the whole of the inspect
+ * panel's 61 ms per reading. What each property resolves to is unchanged: they
+ * never interact, so only how many times the same question gets asked moves.
  */
 const varReferences = (element: Element, rules: FlatRule[]): Record<Property, string | null> => {
 	const found = Object.fromEntries(PROPERTIES.map((property) => [property, null])) as Record<
 		Property,
 		string | null
 	>;
+	// The properties nothing has declared yet. A property leaves as soon as some
+	// ancestor settles it, so a nearer declaration is never overruled by a
+	// farther one and the walk stops once every property has an answer.
+	const pending = new Set<Property>(PROPERTIES);
 
-	for (const property of PROPERTIES) {
-		let node: Element | null = element;
-		let resolved = false;
+	let node: Element | null = element;
+	while (node && pending.size > 0) {
+		const winners = new Map<Property, Candidate>();
 
-		while (node && !resolved) {
-			let winner: Candidate | undefined;
-
+		for (const property of pending) {
 			const inline = (node as HTMLElement).style?.getPropertyValue(property);
 			if (inline) {
-				winner = {
+				winners.set(property, {
 					name: varNameIn(inline),
 					specificity: Number.MAX_SAFE_INTEGER,
 					order: Number.MAX_SAFE_INTEGER,
 					important: (node as HTMLElement).style.getPropertyPriority(property) === 'important',
-				};
+				});
 			}
+		}
 
-			for (const { rule, order } of rules) {
-				let matches = false;
-				try {
-					matches = node.matches(rule.selectorText);
-				} catch {
-					continue;
-				}
-				if (!matches) continue;
+		for (const { rule, order } of rules) {
+			let matches = false;
+			try {
+				matches = node.matches(rule.selectorText);
+			} catch {
+				continue;
+			}
+			if (!matches) continue;
+			// Scored lazily, so a matching rule that declares none of the properties
+			// still being looked for costs nothing beyond the match itself.
+			let specificity = -1;
+			for (const property of pending) {
 				const value = rule.style.getPropertyValue(property);
 				if (!value) continue;
+				if (specificity < 0) specificity = specificityOf(rule.selectorText, node);
 				const candidate: Candidate = {
 					name: varNameIn(value),
-					specificity: specificityOf(rule.selectorText, node),
+					specificity,
 					order,
 					important: rule.style.getPropertyPriority(property) === 'important',
 				};
-				if (beats(candidate, winner)) winner = candidate;
+				if (beats(candidate, winners.get(property))) winners.set(property, candidate);
 			}
-
-			// Any declaration — literal or `var()` — settles this property and
-			// blocks the walk from crediting a farther ancestor.
-			if (winner) {
-				found[property] = winner.name;
-				resolved = true;
-			}
-			node = node.parentElement;
 		}
+
+		// Any declaration — literal or `var()` — settles this property and
+		// blocks the walk from crediting a farther ancestor.
+		for (const [property, winner] of winners) {
+			found[property] = winner.name;
+			pending.delete(property);
+		}
+		node = node.parentElement;
 	}
 
 	return found;

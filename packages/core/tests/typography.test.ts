@@ -296,17 +296,35 @@ describe('specificityOf', () => {
 		expect(specificityOf(':not(:where(.a, .b))', span())).toBe(0);
 	});
 
-	it('keeps a matching selector even when its own count cannot go below zero', () => {
-		// `::a`/`::b` inside a string are counted as pseudo-elements, which used to
-		// take the class column negative — and a negative score never cleared
-		// `specificityOf`'s `-1` sentinel, so the selector that actually matched
-		// was discarded and a `#nope` that matches nothing decided the score. The
-		// string's contents still fool the counter (2, from the element column);
-		// what may not happen is the match being thrown away.
+	it('counts an attribute selector once, whatever its value looks like', () => {
+		// `::a`/`::b` inside the value were counted a second time as
+		// pseudo-elements, which took the class column negative — and a negative
+		// score never cleared `specificityOf`'s `-1` sentinel, so the selector that
+		// actually matched was discarded and a `#nope` that matches nothing decided
+		// the score. Flooring the column at zero kept the match but still answered
+		// 2, from an element column the string had no business reaching. One
+		// left-to-right pass consumes the value as part of the attribute selector,
+		// which is the single class the spec says it is.
 		const element = span();
 		element.setAttribute('title', '::a ::b');
 
-		expect(specificityOf('[title="::a ::b"], #nope', element)).toBe(2);
+		expect(specificityOf('[title="::a ::b"], #nope', element)).toBe(100);
+	});
+
+	it('counts an escaped character as part of the identifier, not as a second marker', () => {
+		// Every one of these is a single class. Counting the escaped `:` and `.` as
+		// an extra pseudo-class or class scored the whole of Tailwind's variant and
+		// arbitrary-value vocabulary 100 too high per escape, which is enough to
+		// beat a hand-written `.card { font-size: 14px }` and make `via` resolve to
+		// the wrong declaration — the audit then reporting CSS that already goes
+		// through the token as hardcoded.
+		const element = span();
+
+		expect(specificityOf('.md\\:text-sm', element)).toBe(100);
+		expect(specificityOf('.text-\\[13px\\]', element)).toBe(100);
+		expect(specificityOf('.p-2\\.5', element)).toBe(100);
+		expect(specificityOf('.lg\\:hover\\:text-xl', element)).toBe(100);
+		expect(specificityOf('.hover\\:text-red-500:hover', element)).toBe(200);
 	});
 
 	it('falls back to the highest selector in the list when none of them match', () => {
