@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { resolveFindings } from '../src/diagnostics/resolve.js';
+import { mapInFlight, resolveFindings } from '../src/diagnostics/resolve.js';
 import type { Finding } from '../src/diagnostics/types.js';
 
 const finding = (id: string, element: Element | null = document.createElement('img')): Finding => ({
@@ -85,5 +85,44 @@ describe('resolveFindings', () => {
 			resolveFindings([], resolveOne as never, () => {}),
 		).resolves.toBeUndefined();
 		expect(resolveOne).not.toHaveBeenCalled();
+	});
+});
+
+describe('mapInFlight', () => {
+	it('holds the same six-at-a-time cap for any caller, not only findings', async () => {
+		// The guide report used a bare `Promise.all`, so a guide with thirty
+		// elements along it opened thirty source-map lookups at once — against the
+		// six concurrent connections a browser actually grants, which is the cap
+		// this pool exists to hold. Extracted rather than copied so there is one
+		// answer to that, not two.
+		let inFlight = 0;
+		let peak = 0;
+
+		await mapInFlight(Array.from({ length: 30 }, (_, index) => index), async () => {
+			inFlight += 1;
+			peak = Math.max(peak, inFlight);
+			await new Promise((resolve) => setTimeout(resolve, 1));
+			inFlight -= 1;
+		});
+
+		expect(peak).toBeLessThanOrEqual(6);
+	});
+
+	it('answers in input order, whatever order the tasks finish in', async () => {
+		// The guide report pairs each answer with a rect by index, so a pool that
+		// returned completion order would attach the wrong offset to the wrong
+		// element — a wrong file:line, which is the one error this tool must not make.
+		const results = await mapInFlight([30, 20, 10], async (delay) => {
+			await new Promise((resolve) => setTimeout(resolve, delay));
+			return delay;
+		});
+
+		expect(results).toEqual([30, 20, 10]);
+	});
+
+	it('does nothing, and starts no worker, for an empty list', async () => {
+		const task = vi.fn();
+		await expect(mapInFlight([], task as never)).resolves.toEqual([]);
+		expect(task).not.toHaveBeenCalled();
 	});
 });

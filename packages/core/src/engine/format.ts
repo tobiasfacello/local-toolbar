@@ -216,6 +216,10 @@ export const formatMeasurement = (measurement: Measurement): string => {
  * it goes inside `formatContext`'s own bracket rather than after it — the
  * same idiom `formatContext`'s own degraded branch already uses to tuck an
  * explanation in there instead of opening a new line for it.
+ *
+ * With the direction, not only the distance: `guideOffset` signs its answer
+ * because "3px" alone leaves an agent unable to tell whether the element has to
+ * move towards the line or away from it, which is the whole edit being asked for.
  */
 export const formatGuide = (
 	guide: Guide,
@@ -223,6 +227,10 @@ export const formatGuide = (
 ): string => {
 	const aligned = along.filter((entry) => entry.offBy === 0);
 	const missed = along.filter((entry) => entry.offBy !== 0);
+	const [before, after] =
+		guide.orientation === 'vertical'
+			? ['a la izquierda', 'a la derecha']
+			: ['arriba', 'abajo'];
 
 	const lines = [
 		`guide ${guide.orientation} @ ${round(guide.position)}px`,
@@ -231,7 +239,8 @@ export const formatGuide = (
 
 	for (const entry of missed) {
 		const location = formatContext(entry.location);
-		lines.push(`  ${location.slice(0, -1)} está a ${round(entry.offBy)}px]`);
+		const side = entry.offBy < 0 ? before : after;
+		lines.push(`  ${location.slice(0, -1)} está a ${round(Math.abs(entry.offBy))}px ${side}]`);
 	}
 
 	return lines.join('\n');

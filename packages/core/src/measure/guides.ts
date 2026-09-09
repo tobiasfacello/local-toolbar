@@ -75,8 +75,8 @@ export const snapPosition = (
 export const OFFSET_TOLERANCE = 0.5;
 
 /**
- * How far a rect's nearest edge or centre sits from a guide, snapped to zero
- * within `tolerance`.
+ * How far a rect's nearest edge or centre sits from a guide, signed, snapped to
+ * zero within `tolerance`.
  *
  * Reuses `candidatesOf` — the same three points `snapPosition` snaps to — so
  * "how far off is this element" and "what would this element snap to" can
@@ -84,23 +84,48 @@ export const OFFSET_TOLERANCE = 0.5;
  * The snap-to-zero happens here, once, rather than in every caller: a caller
  * that forgot to round would report an agent-facing "está a 0.3px", which
  * reads as a real problem instead of the sub-pixel noise it is.
+ *
+ * Signed rather than a magnitude, because the sign is the actionable half: an
+ * element 3px before the line and one 3px after it read identically as `3`, so
+ * the report told an agent how far to move something without telling it which
+ * way. Negative is before the line on the guide's own axis — left of a vertical
+ * guide, above a horizontal one — which is also the direction `formatGuide`
+ * names.
  */
 export const guideOffset = (guide: Guide, rect: Rect, tolerance = OFFSET_TOLERANCE): number => {
-	const closest = Math.min(
-		...candidatesOf(guide.orientation, rect).map((candidate) => Math.abs(candidate - guide.position)),
-	);
-	return closest <= tolerance ? 0 : closest;
+	let nearest = 0;
+	let distance = Number.POSITIVE_INFINITY;
+	for (const candidate of candidatesOf(guide.orientation, rect)) {
+		const offset = candidate - guide.position;
+		if (Math.abs(offset) < distance) {
+			distance = Math.abs(offset);
+			nearest = offset;
+		}
+	}
+	return distance <= tolerance ? 0 : nearest;
 };
 
-/** Indices of the rects a guide passes through, for reporting which elements honour it. */
+/**
+ * Indices of the rects sitting within `tolerance` of a guide's line, on the
+ * guide's own axis.
+ *
+ * Proximity, not span containment. Asking whether the guide's position falls
+ * anywhere *between* a rect's two edges answered yes, for a vertical guide at
+ * x=500, for `<body>`, `<main>`, every full-width `<section>`, wrapper and
+ * paragraph — 150+ elements on an ordinary page, none of which say anything
+ * about alignment, and every one of them costing a source-map lookup in the
+ * report. What a guide asserts is that an element's edge or centre sits *on* the
+ * line, so the test is the distance `guideOffset` already measures, against the
+ * three candidates `snapPosition` already snaps to. `SNAP_DISTANCE`'s meaning is
+ * untouched: it is still "how close counts as related to a guide".
+ */
 export const elementsAlong = (guide: Guide, rects: Rect[], tolerance = 0): number[] => {
 	const indices: number[] = [];
 	rects.forEach((rect, index) => {
-		const [start, end] =
-			guide.orientation === 'vertical'
-				? [rect.left, rect.left + rect.width]
-				: [rect.top, rect.top + rect.height];
-		if (guide.position >= start - tolerance && guide.position <= end + tolerance) indices.push(index);
+		const near = candidatesOf(guide.orientation, rect).some(
+			(candidate) => Math.abs(candidate - guide.position) <= tolerance,
+		);
+		if (near) indices.push(index);
 	});
 	return indices;
 };

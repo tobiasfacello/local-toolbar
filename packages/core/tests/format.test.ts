@@ -392,4 +392,29 @@ describe('formatGuide', () => {
 		expect(text).toContain('<button class="cta"> in Hero (at src/Hero.tsx:42) está a 4px');
 		expect(text).toContain('<h1> in Hero (at src/Hero.tsx:8) está a 12px');
 	});
+
+	it('names which side of the line the element is on, not only how far', () => {
+		// `guideOffset` signs its answer; a report that dropped the sign told an
+		// agent to move something 4px without saying towards what, which is half an
+		// instruction. The distance itself stays unsigned in the text — the word
+		// carries the direction.
+		const vertical = formatGuide({ id: 'a', orientation: 'vertical', position: 240 }, [
+			{ location: cta, offBy: -4 },
+			{ location: hero, offBy: 12 },
+		]);
+
+		expect(vertical).toContain('está a 4px a la izquierda]');
+		expect(vertical).toContain('está a 12px a la derecha]');
+		expect(vertical).not.toContain('-4px');
+
+		// The words follow the guide's own axis, so a horizontal guide reads as
+		// above/below rather than left/right.
+		const horizontal = formatGuide({ id: 'a', orientation: 'horizontal', position: 80 }, [
+			{ location: cta, offBy: -6 },
+			{ location: hero, offBy: 6 },
+		]);
+
+		expect(horizontal).toContain('está a 6px arriba]');
+		expect(horizontal).toContain('está a 6px abajo]');
+	});
 });

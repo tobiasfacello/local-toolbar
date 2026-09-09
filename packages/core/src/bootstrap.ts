@@ -18,7 +18,7 @@ import { watchAnchors } from './comments/watch.js';
 import { createA11yTool } from './diagnostics/a11y.js';
 import { loadAxe } from './diagnostics/axe-loader.js';
 import { createLayoutTool } from './diagnostics/layout.js';
-import { resolveFindings } from './diagnostics/resolve.js';
+import { mapInFlight, resolveFindings } from './diagnostics/resolve.js';
 import { createFindingsStore } from './diagnostics/store.js';
 import type { Finding, FindingKind } from './diagnostics/types.js';
 import { createTypographyTool } from './diagnostics/typography-audit.js';
@@ -408,13 +408,17 @@ const mountUi = (options: MountOptions): (() => void) => {
 	/**
 	 * Builds the alignment report for the first selected guide and copies it.
 	 *
-	 * `elementsAlong` narrows the whole page down to the handful of elements
-	 * actually near the guide's line before anything gets resolved to a React
-	 * source — resolving every element on the page would be the expensive
-	 * part, same reasoning `resolveFindings` caps its own concurrency for,
+	 * `elementsAlong` narrows the whole page down to the elements whose own edge
+	 * or centre sits on the guide's line before anything gets resolved to a React
+	 * source — resolving every element on the page would be the expensive part,
 	 * and almost none of them have anything to do with this guide. `SNAP_DISTANCE`
 	 * is reused as that closeness cut-off: it is already "how close counts as
 	 * related to a guide" everywhere else in this feature.
+	 *
+	 * Narrowing is not enough on its own, which is why the resolutions go through
+	 * `mapInFlight`: a `Promise.all` over the survivors still opened one source-map
+	 * lookup per element at once, against the six concurrent connections a browser
+	 * actually grants — the same cap, and the same reason, `resolveFindings` has.
 	 *
 	 * The first selected guide, not every one of them: `formatGuide` reports on
 	 * one guide, the same reason the Alt-comparison gap uses the first pick —
@@ -428,12 +432,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 		const { elements, rects } = visibleElements();
 		const nearby = elementsAlong(guide, rects, SNAP_DISTANCE);
 
-		const along = await Promise.all(
-			nearby.map(async (index) => ({
-				location: await resolveContext(elements[index], resolverDeps),
-				offBy: guideOffset(guide, rects[index]),
-			})),
-		);
+		const along = await mapInFlight(nearby, async (index) => ({
+			location: await resolveContext(elements[index], resolverDeps),
+			offBy: guideOffset(guide, rects[index]),
+		}));
 
 		void copyGuide(guide, along);
 	};
