@@ -309,7 +309,6 @@ describe('offScaleValues', () => {
 			byName: new Map(),
 			byValue: new Map([['18px', ['--text-lg']]]),
 			usedWith: new Map([['--text-lg', new Set(['font-size'])]]),
-			spaceBase: null,
 		};
 
 		const found = offScale({ top: 0, right: 18, bottom: 0, left: 0 }, 'margin', typeIndex);
