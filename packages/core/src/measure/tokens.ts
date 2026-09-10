@@ -47,6 +47,13 @@ const LENGTH = /^([+-]?(?:\d+\.?\d*|\.\d+))(px|rem|pt)?$/;
  * missed match is merely a miss. Percentages, `calc()`, colours and keywords
  * are absent for the same reason from the other direction: for those the
  * authored string is already what a caller will match against.
+ *
+ * Asking the element instead — `getComputedStyle(el).getPropertyValue(name)`,
+ * which resolves `em` and scope properly and would make this function
+ * unnecessary — was implemented and measured against six real pages. It changed
+ * no answer on any page that declares its tokens on `:root`, and made the one
+ * component-scoped page worse in both directions; `docs/follow-ups.md` carries the
+ * numbers.
  */
 const toPx = (value: string, rootFontSize: number): string | null => {
 	const length = LENGTH.exec(value);

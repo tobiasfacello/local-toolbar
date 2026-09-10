@@ -1,7 +1,7 @@
 # Cómo funciona local-toolbar
 
 > **Estado.** El core, la extensión y el puente están implementados y verificados
-> contra una app React 19 real: 870 tests en verde, typecheck limpio, y
+> contra una app React 19 real: 884 tests en verde, typecheck limpio, y
 > comprobación manual en browser de que el texto copiado apunta a la línea
 > correcta. Lo que falta son el CLI de instalación y la landing.
 >
@@ -344,26 +344,34 @@ que mide un poco menos.
 
 Ese único índice alimenta tres lecturas distintas:
 
-- **El audit de layout** lo usa para "fuera de escala": un padding o margin
-  que no aparece en `byValue` no tiene token declarado. Con una excepción que
-  vale por sí sola: si la página *calcula* su escala en vez de enumerarla —
-  Tailwind v4 declara un solo `--spacing: 0.25rem` y escribe cada utilidad como
-  `calc(var(--spacing) * 4)` —, entonces no hay ningún `--space-4` al que 16px
-  pueda corresponder, y la premisa de la que cuelga el chequeo no se cumple. El
-  auditor detecta esa base multiplicada, se calla el grupo de espaciado y dice
-  por el canal de `unavailable` que se calló y por qué, así el silencio no se
-  confunde con una página limpia.
+- **El audit de layout** lo usa para "fuera de escala", pero sólo después de
+  preguntar otra cosa primero: qué declaró la página para ese borde *en ese
+  elemento*. Si no declaró nada, el valor lo puso el browser — el `40px` de una
+  lista, el `6px` de un `<button>` — y no hay nada que un agente pueda editar
+  ahí. Si la declaración que ganó la cascada nombra un token, el valor salió de
+  la escala por construcción, cualquiera sea el número: así es como una escala
+  *generada* deja de ser un punto ciego. Tailwind v4 declara un solo
+  `--spacing: 0.25rem` y escribe cada utilidad como `calc(var(--spacing) * 4)`,
+  y no existe ningún `--space-4` al que 16px pueda corresponder — pero la
+  declaración nombra `--spacing`, así que no hay nada que reportar, y un
+  `p-[13px]` de la misma página sigue cayendo porque su declaración no nombra
+  nada. Recién ahí, sobre un literal, se le pregunta a `byValue`.
 - **El audit de tipografía** lo usa para "tamaño sin token", que es más sutil:
   un `font-size` cuyo valor literal sí está en `byValue`, pero la declaración
   que ganó la cascada no llegó a él a través de `var()`. Distinguir "usa el
   token" de "casualmente escribió el mismo número" exige simular qué regla
   gana — especificidad, orden, `!important` — y fijarse si esa regla nombraba
   un token o no; sólo cuando perdió esa carrera contra un literal vale la pena
-  preguntarle al índice si el número tiene nombre.
+  preguntarle al índice si el número tiene nombre. Y hay un tercer estado, que
+  es el que más ruido hacía: que *nadie* haya declarado el tamaño en ese
+  elemento. Un párrafo que hereda 16px del documento no tiene ninguna
+  declaración propia, así que `16px debería ser var(--text-base)` era cierto e
+  inútil — el agente iba a buscar una declaración que no existe. Esa es la misma
+  pregunta que hace el audit de layout, y la contesta el mismo código.
 - **El panel de inspección** (`T`) lo usa para mostrar, al lado de cada valor,
   el token que lo explica si hay uno — la misma pregunta, para un humano en
-  vez de un auditor. Su lectura de contraste tiene la misma disciplina que el
-  audit de layout con la escala generada: cuando lo que hay detrás del texto es
+  vez de un auditor. Su lectura de contraste tiene la misma disciplina de no
+  afirmar lo que no puede saber: cuando lo que hay detrás del texto es
   un gradiente o una imagen, no da ratio y dice por qué. Antes caía al blanco
   que un browser pinta bajo un documento sin estilo, y un texto blanco sobre un
   hero con gradiente salía como `#ffffff sobre #ffffff (1:1)`, crítico — un fallo
@@ -693,10 +701,10 @@ probable que sea un atajo de la app de abajo.
 Medido con esbuild sobre el bundle real (`pnpm --filter local-toolbar size`):
 
 ```
-bundle: 147.0 KB raw, 49.5 KB gzip (budget 52.0 KB)
+bundle: 148.0 KB raw, 49.9 KB gzip (budget 52.0 KB)
 ```
 
-**49.5 KB gzip**, contra un presupuesto derivado de medir Solid (4.5 KB) y bippy
+**49.9 KB gzip**, contra un presupuesto derivado de medir Solid (4.5 KB) y bippy
 (8.4 KB) por separado. El script falla el build si se pasa.
 
 El presupuesto está en **52 KB**. Subió dos veces y por razones distintas: a 48 KB
@@ -728,7 +736,7 @@ en tres contextos de carga distintos. Eso es un subproyecto, no un ajuste.
 
 Lo que se ejecutó, y su resultado.
 
-**870 tests** (12 en tokens, 693 en core, 129 en el puente, 36 en la extensión),
+**884 tests** (12 en tokens, 707 en core, 129 en el puente, 36 en la extensión),
 typecheck limpio en los cuatro paquetes. La lógica difícil —resolución con
 cancelación, filtrado de nombres, clasificación de rutas, formato— se testea en
 jsdom sin montar UI.

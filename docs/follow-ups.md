@@ -100,6 +100,54 @@ Residuals, each seen on a real page while measuring the two fixes above:
   plus `readStyleRules` is the tidy-up; it was not done in the same pass as the
   behaviour change, on purpose.
 
+### `byName` stays a flat map: resolving it per element was measured and rejected
+
+`byName` holds one value per custom-property name for the whole document, so a
+token redefined in a narrower scope loses its other value.
+`getComputedStyle(el).getPropertyValue(name)` would let the browser resolve scope,
+`calc()` and `em` — the three things a flat map cannot — and this was the code
+review's other deep recommendation. **Implemented against the real pages and
+rejected on the numbers.** Anyone reopening it should start here.
+
+The reverse index is what the auditors read, and `getComputedStyle` answers only
+the forward question, so scope-correct answers mean resolving *every* declared
+token name on every element before the reverse lookup can be made. That cost
+turned out not to be the objection: measured in Chromium on Bootstrap 5.3.3,
+resolving all 446 names on one element takes **0.1 ms**, against **5.1 ms** for the
+stylesheet walk that builds the flat index today. The prediction that this would
+give back the hover gain was wrong.
+
+What rejects it is that it changes no answer anywhere it is not wrong. Findings
+before → after, typography / off-scale:
+
+| page | tokens | flat | resolved per element |
+|---|---:|---|---|
+| ordinary rem page | 12 | 3 / 4 | 3 / 4 |
+| Tailwind v4 | 21 | 1 / 4 | 1 / 4 |
+| playground | 8 | 1 / 1 | 1 / 1 |
+| 6 000 rules | 4 | 1 / 8 | 1 / 8 |
+| Bootstrap 5.3.3 | 446 | 3 / 0 | **0 / 4** |
+
+Every page that declares its tokens on `:root` — which is every page here but one,
+and the whole of the Tailwind ecosystem — is bit-for-bit identical. On the one page
+with component-scoped tokens it is worse in both directions: it drops three
+typography findings and adds four off-scale findings on Bootstrap's own reboot
+(`p { margin-bottom: 1rem }` and the heading margins), which were silent only
+because 16px coincided with a token scoped to a component the element is not in.
+
+Underneath that is a question of meaning, which is the part worth keeping. The
+recommendation this index powers is "18px is hardcoded and `--text-lg` already
+covers it" — a claim about the *design system having a name for this value*, not
+about a custom property being visible at this node. Per-element resolution answers
+the second question, and on a component-scoped system it answers "no token" for
+tokens the author could perfectly well reach for.
+
+Two things would change the verdict, and neither exists on the pages measured: a
+page that declares its tokens in `em`, which `toPx` deliberately refuses and only
+an element can resolve, or one where a literal an author wrote coincides with a
+scoped token's value. The `.btn` paddings this was going to fix are already fixed —
+by asking what the declaration named, one section up.
+
 ### A gradient or an image behind the text means no contrast reading at all
 
 `sampleColor` answers a reading with `contrast: null` and a reason whenever the
