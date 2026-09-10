@@ -1,3 +1,4 @@
+import { setsProperty } from './declarations.js';
 import { eachStyleRule } from './style-rules.js';
 import { tokenFor, type TokenIndex } from './tokens.js';
 
@@ -5,7 +6,15 @@ export interface TypographyValue {
 	value: string;
 	/** The token the CSS reached this value through, when it used `var()`. */
 	via: string | null;
-	/** A token holding this exact value that the CSS did not use. */
+	/**
+	 * A token holding this exact value that a declaration *on this element* did
+	 * not use.
+	 *
+	 * Null when nothing in the page's own CSS sets the property here, however
+	 * exactly a token matches what the element ended up with: a value that came
+	 * down by inheritance, or out of the user agent's own stylesheet, has no
+	 * declaration on this element for anybody to replace with the token.
+	 */
 	matches: string | null;
 }
 
@@ -292,9 +301,25 @@ export const readStyleRules = (root: Document, view: Window): FlatRule[] => {
 	return flat;
 };
 
+interface Resolution {
+	/** Which token each property reached its value through, or null for a literal. */
+	via: Record<Property, string | null>;
+	/**
+	 * The properties the page's own CSS sets on the element itself.
+	 *
+	 * Separate from `via` because `via === null` answers two questions at once
+	 * and only one of them is the auditor's: "declared here, with a literal" is
+	 * exactly what it exists to report, while "not declared here at all" — an
+	 * inherited font size, a user-agent margin — is something it must say nothing
+	 * about.
+	 */
+	declared: Set<Property>;
+}
+
 /**
  * Which token each property reached its value through — or null when the
- * winning declaration was a literal.
+ * winning declaration was a literal — and which of them this element declares
+ * at all.
  *
  * Ranks every declaration of the property, `var()`-referencing or literal:
  * a literal can still win the cascade (inline, or higher specificity), and
@@ -311,11 +336,16 @@ export const readStyleRules = (root: Document, view: Window): FlatRule[] => {
  * panel's 61 ms per reading. What each property resolves to is unchanged: they
  * never interact, so only how many times the same question gets asked moves.
  */
-const varReferences = (element: Element, rules: FlatRule[]): Record<Property, string | null> => {
+const varReferences = (element: Element, rules: FlatRule[]): Resolution => {
 	const found = Object.fromEntries(PROPERTIES.map((property) => [property, null])) as Record<
 		Property,
 		string | null
 	>;
+	// Collected during the walk's first turn rather than by a pass of its own:
+	// that turn is already asking every matching rule about every property on
+	// this element, and a second `element.matches` pass over the whole document's
+	// rules is what a typography reading can least afford.
+	const declared = new Set<Property>();
 	// The properties nothing has declared yet. A property leaves as soon as some
 	// ancestor settles it, so a nearer declaration is never overruled by a
 	// farther one and the walk stops once every property has an answer.
@@ -324,10 +354,12 @@ const varReferences = (element: Element, rules: FlatRule[]): Record<Property, st
 	let node: Element | null = element;
 	while (node && pending.size > 0) {
 		const winners = new Map<Property, Candidate>();
+		const here = node === element;
 
 		for (const property of pending) {
 			const inline = (node as HTMLElement).style?.getPropertyValue(property);
 			if (inline) {
+				if (here) declared.add(property);
 				winners.set(property, {
 					name: varNameIn(inline),
 					specificity: Number.MAX_SAFE_INTEGER,
@@ -350,7 +382,14 @@ const varReferences = (element: Element, rules: FlatRule[]): Record<Property, st
 			let specificity = -1;
 			for (const property of pending) {
 				const value = rule.style.getPropertyValue(property);
-				if (!value) continue;
+				if (!value) {
+					// A `font:` shorthand still awaiting `var()` substitution declares
+					// the size without expanding to it, so the value is absent while the
+					// declaration is not.
+					if (here && setsProperty(rule.style, property)) declared.add(property);
+					continue;
+				}
+				if (here) declared.add(property);
 				if (specificity < 0) specificity = specificityOf(rule.selectorText, node);
 				const candidate: Candidate = {
 					name: varNameIn(value),
@@ -371,7 +410,7 @@ const varReferences = (element: Element, rules: FlatRule[]): Record<Property, st
 		node = node.parentElement;
 	}
 
-	return found;
+	return { via: found, declared };
 };
 
 /** The element's own text, excluding what its children contribute. */
@@ -398,18 +437,19 @@ export const readTypography = (
 	rules: FlatRule[] = readStyleRules(element.ownerDocument, view),
 ): Typography => {
 	const style = view.getComputedStyle(element);
-	const references = varReferences(element, rules);
+	const resolved = varReferences(element, rules);
 
 	const read = (property: Property): TypographyValue => {
 		const value = style.getPropertyValue(property);
-		const via = references[property];
+		const via = resolved.via[property];
 		return {
 			value,
 			via,
-			// Only worth naming when the CSS did not already reach it through a
-			// token: that is the whole finding — the value exists in the system and
-			// somebody typed it by hand anyway.
-			matches: via === null ? tokenFor(index, value, property) : null,
+			// Only worth naming when this element declares the property and did not
+			// already reach it through a token: that is the whole finding — the value
+			// exists in the system and somebody typed it by hand anyway. Undeclared,
+			// there is nothing here to replace with the token's name.
+			matches: via === null && resolved.declared.has(property) ? tokenFor(index, value, property) : null,
 		};
 	};
 

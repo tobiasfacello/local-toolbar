@@ -1,6 +1,22 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { readTokens } from '../src/measure/tokens.js';
-import { readTypography, specificityOf } from '../src/measure/typography.js';
+import { readStyleRules, readTypography, specificityOf } from '../src/measure/typography.js';
+
+/**
+ * A view whose computed font size is `size` for every element.
+ *
+ * jsdom resolves no inheritance through `getComputedStyle` — an element that
+ * inherits its size reads back `""` — so the one thing these tests are about,
+ * a real value with no declaration behind it, has to come from a stand-in for
+ * the engine.
+ */
+const computing = (size: string): Window =>
+	({
+		document,
+		getComputedStyle: () => ({
+			getPropertyValue: (property: string) => (property === 'font-size' ? size : ''),
+		}),
+	}) as unknown as Window;
 
 const styleSheet = (css: string): void => {
 	const style = document.createElement('style');
@@ -207,6 +223,36 @@ describe('readTypography', () => {
 		document.body.append(article);
 
 		expect(readTypography(element, readTokens()).fontSize.via).toBe('--text-sm');
+	});
+
+	it('names a token only where the element itself declares the value', () => {
+		// Both paragraphs compute to 16px and both would match `--text-base`, and
+		// only one of them has anything an agent could edit: the other inherits. The
+		// pair is one test because either half alone is passed by a broken
+		// implementation — the first by today's, which reports both, and the second
+		// by one that has gone silent altogether.
+		styleSheet(':root { --text-base: 16px; } body { font-size: 16px; } .own { font-size: 16px; }');
+		const inherited = document.createElement('p');
+		const own = document.createElement('p');
+		own.className = 'own';
+		document.body.append(inherited, own);
+		const index = readTokens();
+		const rules = readStyleRules(document, window);
+
+		expect(readTypography(own, index, computing('16px'), rules).fontSize.matches).toBe('--text-base');
+		expect(readTypography(inherited, index, computing('16px'), rules).fontSize.matches).toBeNull();
+	});
+
+	it('names no token for a value the user agent supplied', () => {
+		// The other half of the same absence, and the one this codebase used to file
+		// as separate work: nothing in the page's CSS mentions a font size at all,
+		// so the 16px on screen came out of the browser and there is no declaration
+		// anywhere to replace with the token's name.
+		styleSheet(':root { --text-base: 16px; }');
+		const element = document.createElement('p');
+		document.body.append(element);
+
+		expect(readTypography(element, readTokens(), computing('16px'), []).fontSize.matches).toBeNull();
 	});
 
 	it('captures the own text of the element as a sample', () => {

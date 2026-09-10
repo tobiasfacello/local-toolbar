@@ -68,6 +68,31 @@ over-eager suppression happened to hide:
 Fix the second and Bootstrap goes quiet on its own, without touching the
 suppression rule.
 
+### What the declared-only rule does not cover
+
+Three residuals, each seen on a real page while measuring the fix above:
+
+- **A keyword declaration whose computed value nobody chose.** Bootstrap's
+  `.container` writes `margin-right: auto; margin-left: auto`, which the engine
+  resolves to `70px` at that viewport: declared, so the rule above keeps it, and
+  reported as `margin-left: 70px fuera de la escala`. Two false findings on that
+  page. What would close it is asking what the winning declaration *says* rather
+  than only whether it exists — the same `via` machinery item 2 of this pass is
+  about.
+- **A `font:` shorthand carrying a `var()` is invisible to `via`.** `font:
+  var(--text-lg)/1.2 serif` does not expand into longhands until substitution, so
+  `via` resolves to null while the value did come through a token. The declared
+  check sees it (it reads the enumerated names, where the shorthand does appear),
+  so the pair now reports a hardcoded value on CSS that already uses the token.
+  Prevalence is low — the `font` shorthand is rare in the target ecosystem — but
+  the direction is the wrong one.
+- **A token the page never referenced can still answer any question.** Bootstrap's
+  `h5 { font-size: 1.25rem }` is declared and literal, and the only token holding
+  1.25rem is `--bs-navbar-brand-font-size`, so the finding names it. The value is
+  genuinely hardcoded; the token named is nonsense. This is the unused-token
+  fallback in `tokenFor`, already recorded under Tests and tooling, seen here for
+  the first time on a real stylesheet.
+
 ### A gradient or an image behind the text means no contrast reading at all
 
 `sampleColor` answers a reading with `contrast: null` and a reason whenever the
@@ -98,24 +123,38 @@ appears at row 400 is invisible. Nothing measured suggests that shape exists in
 hand-authored markup, and a generated list repeats one bug rather than hiding it
 past the cap.
 
-### `offScaleValues` still counts user-agent defaults as authored
+### ~~`offScaleValues` still counts user-agent defaults as authored~~ — fixed
 
-`MIN_EDGE = 4` removes the 1–2px input padding, but user-agent values above the
-floor stay — the `16px` body margin, a `21.44px` heading margin, `40px` list
-padding. On the playground fixture page those are nine of the ten remaining
-false positives.
+`MIN_EDGE = 4` removed the 1–2px input padding, but user-agent values above the
+floor stayed — the `16px` paragraph margin, a `21.44px` heading margin, `40px` list
+padding, the `6px` Chrome puts on a `<button>`. This item used to say the real fix
+was "distinguishing what the author wrote from what the browser supplied, which is
+separate work", and used to predict that whoever did it would close eleven of the
+playground's seventeen layout findings at once.
 
-The real fix is distinguishing what the author wrote from what the browser
-supplied, which is separate work and not a threshold change.
+**It was the same problem as the inherited `font-size`, not a second one**, and both
+are now fixed in one place: `measure/declarations.ts` answers whether a declaration
+in the page's own stylesheets sets a property *on this element*, and neither auditor
+says anything about a value where the answer is no. A value that arrived by
+inheritance and one the browser supplied are the same absence — there is no
+declaration on the element for an agent to edit, so a finding there is true and
+useless.
 
-Moving the check out of the sibling-pair loop and onto every rendered element made
-this **two findings worse** on that page, measured: the `<button class="icon-only">`
-was previously skipped for having no sibling to compare against, and now reports
-its user-agent `padding-left: 6px` and `padding-right: 6px`. Both are this same
-class of false positive, and both are the price of the check no longer excluding an
-only child silently — 15 → 17 layout findings on the playground, with no true
-positive gained or lost. Whoever fixes the author-versus-user-agent distinction
-closes eleven of the seventeen at once.
+Measured in Chromium, layout findings before → after: playground **17 → 6** (the
+predicted eleven, exactly — the `21.44px` heading margins, four `16px` paragraph
+margins, the `40px` list padding, the two `6px` button paddings), an ordinary rem
+page 12 → 6, a 6 000-rule page 11 → 9. Typography findings on the same pages 2 → 2,
+13 → 4, 43 → 1. Every departure was an inherited or user-agent value; the
+hand-written `.card-title { font-size: 14px }`, the declared `padding: 22px` and the
+one `<p>` on the 6 000-rule page that really does declare `font-size: 16px` all
+still report. The injected controls — `padding: 13px`, a hand-written
+`font-size: 14px`, a 3px misalignment — still fire on every page.
+
+The cost is one `element.matches` pass per rendered element in the layout tool,
+where there used to be none: the rules are filtered once per scan to those that set
+an edge at all, and the scan went 17 ms → 70 ms on the 6 000-rule page. A typography
+reading pays nothing, because the answer is collected during the cascade walk it
+already makes.
 
 ### CSS nesting is invisible to `via` resolution
 

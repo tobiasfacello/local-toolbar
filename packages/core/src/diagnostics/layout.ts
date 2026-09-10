@@ -1,8 +1,10 @@
 import { isRendered, pageElements } from '../engine/page-elements.js';
 import { elementPath, previewElement } from '../engine/preview.js';
 import { readBoxModel } from '../measure/box-model.js';
+import { declaredOn, rulesSetting } from '../measure/declarations.js';
 import { relate } from '../measure/distance.js';
 import { readTokens, tokenFor, type TokenIndex } from '../measure/tokens.js';
+import { readStyleRules } from '../measure/typography.js';
 import type { EdgeSizes, Rect } from '../measure/types.js';
 import type { DiagnosticTool, Finding } from './types.js';
 
@@ -161,6 +163,11 @@ export interface OffScale {
  */
 const MIN_EDGE = 4;
 
+/** The eight edges this check reads, spelled as a declaration would name them. */
+export const EDGE_PROPERTIES = (['padding', 'margin'] as const).flatMap((property) =>
+	(['top', 'right', 'bottom', 'left'] as const).map((side) => `${property}-${side}`),
+);
+
 /**
  * Edge values that correspond to no token.
  *
@@ -313,6 +320,11 @@ export const createLayoutTool = ({
 
 			}
 
+			// Only the rules that set an edge at all, filtered once, because the
+			// question below is asked of every rendered element and most of a real
+			// stylesheet has nothing to say about spacing.
+			const edgeRules = rulesSetting(readStyleRules(view.document, view), EDGE_PROPERTIES);
+
 			// A pass of its own, over every rendered element rather than over the
 			// children of containers that qualified for the pairwise comparison
 			// above. Nested inside that loop, `children.length < 2` and
@@ -321,11 +333,19 @@ export const createLayoutTool = ({
 			// one whether or not the element has a sibling to line up with.
 			for (const element of pageElements(view.document.body, excludeHost)) {
 				if (!isRendered(element)) continue;
+				// A value nothing in the page's CSS set on this element is not a
+				// spacing decision anybody made: the `16px` a browser gives a `<p>`,
+				// the `40px` it gives a list, the `6px` it puts on a button. Measuring
+				// those against the page's scale is true and useless — there is no
+				// declaration here for an agent to change.
+				const declared = declaredOn(element, edgeRules, EDGE_PROPERTIES);
+				if (declared.size === 0) continue;
 				const box = readBoxModel(element, view);
 				for (const off of [
 					...offScaleValues(box.edges.padding, 'padding', index),
 					...offScaleValues(box.edges.margin, 'margin', index),
 				]) {
+					if (!declared.has(`${off.property}-${off.side}`)) continue;
 					findings.push({
 						id: `layout:scale:${off.property}:${off.side}:${elementPath(element)}`,
 						kind: 'layout',

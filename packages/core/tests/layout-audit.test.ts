@@ -294,6 +294,26 @@ const styleSheet = (css: string): void => {
 	document.head.append(style);
 };
 
+/**
+ * A view that reports `edge` for every padding and margin edge of every element.
+ *
+ * jsdom computes nothing a declaration did not write, so a value the *browser*
+ * supplies — a list's `40px`, a button's `6px` — cannot exist here without
+ * standing in for the engine that supplies it.
+ */
+const computing = (edge: string): Window =>
+	({
+		document,
+		getComputedStyle: (element: Element) =>
+			element === document.documentElement
+				? window.getComputedStyle(element)
+				: {
+						justifyContent: '',
+						getPropertyValue: (property: string) =>
+							property.startsWith('padding-') || property.startsWith('margin-') ? edge : '',
+					},
+	}) as unknown as Window;
+
 /** jsdom computes no layout, so every element's rect is stubbed directly. */
 const stubRect = (element: HTMLElement, box: { left: number; top: number; width: number; height: number }): void => {
 	element.getBoundingClientRect = () =>
@@ -502,6 +522,38 @@ describe('createLayoutTool', () => {
 
 		expect(scale).toHaveLength(2);
 		expect(skipped).toEqual([]);
+	});
+
+	it('reports the padding a rule set and says nothing about one nothing set', async () => {
+		// Two elements the engine reports the same 22px padding on, one of them
+		// because a rule says so and the other because the user agent does — the
+		// `40px` on a list, the `6px` on a button, the class of finding that is true
+		// and useless because there is no declaration on the element to change.
+		//
+		// The pair is one test because each half alone is passed by a wrong
+		// implementation: today's reports both, and one that asked only
+		// `getPropertyValue('padding-top')` would report neither, since a shorthand
+		// does not expand into its longhands until `var()` substitution is done —
+		// and in jsdom, not even then.
+		styleSheet(':root { --space-3: 24px; } .note { padding: 22px; }');
+
+		const declared = document.createElement('div');
+		declared.className = 'note';
+		const supplied = document.createElement('div');
+		for (const element of [declared, supplied]) {
+			stubRect(element, { left: 0, top: 0, width: 200, height: 40 });
+			document.body.append(element);
+		}
+
+		const excludeHost = document.createElement('div');
+		const emitted: Finding[] = [];
+		await createLayoutTool({ excludeHost, view: computing('22px') }).start((batch) =>
+			emitted.push(...batch),
+		);
+		const scales = emitted.filter((finding) => finding.id.startsWith('layout:scale:'));
+
+		expect(scales.filter((finding) => finding.element === declared)).toHaveLength(4);
+		expect(scales.filter((finding) => finding.element === supplied)).toEqual([]);
 	});
 
 	it('says why it left the spacing scale alone instead of just going quiet', async () => {
