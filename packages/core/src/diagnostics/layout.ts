@@ -1,10 +1,10 @@
 import { isRendered, pageElements } from '../engine/page-elements.js';
 import { elementPath, previewElement } from '../engine/preview.js';
 import { readBoxModel } from '../measure/box-model.js';
-import { declaredOn, rulesSetting } from '../measure/declarations.js';
+import { rulesSetting } from '../measure/declarations.js';
 import { relate } from '../measure/distance.js';
 import { readTokens, tokenFor, type TokenIndex } from '../measure/tokens.js';
-import { readStyleRules } from '../measure/typography.js';
+import { declarationsFor, readStyleRules, type Winner } from '../measure/typography.js';
 import type { EdgeSizes, Rect } from '../measure/types.js';
 import type { DiagnosticTool, Finding } from './types.js';
 
@@ -169,30 +169,50 @@ export const EDGE_PROPERTIES = (['padding', 'margin'] as const).flatMap((propert
 );
 
 /**
- * Edge values that correspond to no token.
+ * The values `auto` resolves to are the layout's, not a decision.
+ *
+ * `margin: 0 auto` computes to whatever half the leftover space happens to be —
+ * 70px on a Bootstrap container, 192px on a centred Tailwind `main` — and
+ * measuring that against a spacing scale measures the viewport. The inherit
+ * family is here for the same reason: the number comes from somewhere else.
+ */
+const NOT_A_LENGTH = new Set(['auto', 'inherit', 'initial', 'unset', 'revert', 'revert-layer']);
+
+/**
+ * Edge values a declaration on this element wrote by hand, and that correspond
+ * to no token.
+ *
+ * The winning declaration decides most of it, and that is the question this check
+ * used to get wrong by not asking: an edge with no winner is not declared here at
+ * all — a user-agent padding, a browser's own heading margin — and an edge whose
+ * winner names a token came *through* the scale, whatever the resulting number
+ * looks like. Only a declaration that named nothing is a value somebody typed.
+ *
+ * That is what lets this be correct on a generated scale rather than merely
+ * silent. Tailwind v4 declares one `--spacing: 0.25rem` and writes every utility
+ * as `calc(var(--spacing) * 4)`, so there is no `--space-4` for 16px to match
+ * and the reverse index answers nothing for values that are perfectly on scale.
+ * Asked through `via`, the same declaration names `--spacing` and there is
+ * simply nothing to report — while `p-[13px]` compiles to a literal `padding:
+ * 13px`, names nothing, and is still caught.
  *
  * Silent when the page declares no tokens at all: without a scale there is
  * nothing to be off, and reporting every padding on an unstyled page would bury
  * the findings that mean something.
- *
- * Silent for the same reason when the page's spacing scale is generated rather
- * than enumerated. Tailwind v4 declares one `--spacing: 0.25rem` and writes
- * every utility as `calc(var(--spacing) * 4)`, so there is no `--space-4` for
- * 16px to match: measured on a correct 45-element v4 page, 30 `fuera de la
- * escala` findings, four per padded element, every one false. The premise this
- * function is built on — that a scale can be enumerated — simply does not hold
- * there, and an auditor that stays quiet where it cannot know is worth more
- * than one that guesses. The tool below says so out loud, so the silence stays
- * distinguishable from a clean page.
  */
 export const offScaleValues = (
 	edges: EdgeSizes,
 	property: 'padding' | 'margin',
 	index: TokenIndex,
+	winners: Map<string, Winner>,
 ): OffScale[] => {
-	if (index.byValue.size === 0 || index.spaceBase !== null) return [];
+	if (index.byValue.size === 0) return [];
 	const found: OffScale[] = [];
 	for (const side of ['top', 'right', 'bottom', 'left'] as const) {
+		// Undeclared, declared through a token, or declared as a keyword: in none of
+		// the three is there a number on this element for anybody to change.
+		const winner = winners.get(`${property}-${side}`);
+		if (!winner || winner.token !== null || NOT_A_LENGTH.has(winner.value)) continue;
 		const size = edges[side];
 		// Magnitude, not the signed value: a negative margin is as deliberate as
 		// a positive one, and only its size says whether anybody chose it.
@@ -253,15 +273,6 @@ export const createLayoutTool = ({
 			// one reason per tool, so a second call would silently replace the first
 			// on a page that hits both.
 			const suppressed: string[] = [];
-			// Says what was measured — this page multiplies this token, and no other
-			// token carries a step of its spacing — rather than what that implies
-			// about the design system, which the stylesheet cannot settle.
-			if (index.spaceBase !== null) {
-				suppressed.push(
-					`no revisó la escala de espaciado: la página la calcula multiplicando ` +
-						`var(${index.spaceBase}), y una escala generada así no se puede enumerar`,
-				);
-			}
 			const findings: Finding[] = [];
 			let crowded = 0;
 
@@ -333,19 +344,16 @@ export const createLayoutTool = ({
 			// one whether or not the element has a sibling to line up with.
 			for (const element of pageElements(view.document.body, excludeHost)) {
 				if (!isRendered(element)) continue;
-				// A value nothing in the page's CSS set on this element is not a
-				// spacing decision anybody made: the `16px` a browser gives a `<p>`,
-				// the `40px` it gives a list, the `6px` it puts on a button. Measuring
-				// those against the page's scale is true and useless — there is no
-				// declaration here for an agent to change.
-				const declared = declaredOn(element, edgeRules, EDGE_PROPERTIES);
-				if (declared.size === 0) continue;
+				// What the page's own CSS says about this element's edges, which is what
+				// separates a spacing decision from the `16px` a browser gives a `<p>`,
+				// the `40px` it gives a list, or a value that came through a token.
+				const { winners } = declarationsFor(element, edgeRules, EDGE_PROPERTIES, false);
+				if (winners.size === 0) continue;
 				const box = readBoxModel(element, view);
 				for (const off of [
-					...offScaleValues(box.edges.padding, 'padding', index),
-					...offScaleValues(box.edges.margin, 'margin', index),
+					...offScaleValues(box.edges.padding, 'padding', index, winners),
+					...offScaleValues(box.edges.margin, 'margin', index, winners),
 				]) {
-					if (!declared.has(`${off.property}-${off.side}`)) continue;
 					findings.push({
 						id: `layout:scale:${off.property}:${off.side}:${elementPath(element)}`,
 						kind: 'layout',

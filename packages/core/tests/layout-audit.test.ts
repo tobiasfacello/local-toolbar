@@ -4,11 +4,12 @@ import {
 	inconsistentGaps,
 	MAX_COMPARED,
 	nearMissAlignments,
+	type OffScale,
 	offScaleValues,
 } from '../src/diagnostics/layout.js';
 import type { Finding } from '../src/diagnostics/types.js';
-import { readTokens } from '../src/measure/tokens.js';
-import type { Rect } from '../src/measure/types.js';
+import { readTokens, type TokenIndex } from '../src/measure/tokens.js';
+import type { EdgeSizes, Rect } from '../src/measure/types.js';
 
 const rect = (left: number, top: number, width = 100, height = 40): Rect => ({
 	left,
@@ -162,42 +163,65 @@ describe('inconsistentGaps', () => {
 });
 
 describe('offScaleValues', () => {
-	const index = { byName: new Map(), byValue: new Map([['24px', ['--space-3']]]), usedWith: new Map(), spaceBase: null };
+	const index = { byName: new Map(), byValue: new Map([['24px', ['--space-3']]]), usedWith: new Map() };
+
+	/**
+	 * `offScaleValues` as it reads on an element that typed every edge out by
+	 * hand — the only shape it has anything to say about. What the cascade
+	 * answers instead (nothing at all, a token, a keyword) is the subject of the
+	 * three tests below this block.
+	 */
+	const offScale = (
+		edges: EdgeSizes,
+		property: 'padding' | 'margin',
+		tokens: TokenIndex = index,
+	): OffScale[] =>
+		offScaleValues(
+			edges,
+			property,
+			tokens,
+			new Map(
+				(['top', 'right', 'bottom', 'left'] as const).map((side) => [
+					`${property}-${side}`,
+					{ token: null, value: `${edges[side]}px` },
+				]),
+			),
+		);
 
 	it('reports a padding that matches no token', () => {
-		const found = offScaleValues({ top: 22, right: 0, bottom: 0, left: 0 }, 'padding', index);
+		const found = offScale({ top: 22, right: 0, bottom: 0, left: 0 }, 'padding');
 
 		expect(found).toEqual([{ side: 'top', property: 'padding', value: '22px' }]);
 	});
 
 	it('says nothing about a value that is a token', () => {
-		expect(offScaleValues({ top: 24, right: 0, bottom: 0, left: 0 }, 'padding', index)).toEqual([]);
+		expect(offScale({ top: 24, right: 0, bottom: 0, left: 0 }, 'padding')).toEqual([]);
 	});
 
 	it('says nothing about zero, which is never a token violation', () => {
-		expect(offScaleValues({ top: 0, right: 0, bottom: 0, left: 0 }, 'padding', index)).toEqual([]);
+		expect(offScale({ top: 0, right: 0, bottom: 0, left: 0 }, 'padding')).toEqual([]);
 	});
 
 	it('says nothing about the 1px and 2px padding a user agent gives a form control', () => {
 		// Thirteen of the fourteen false positives one playground page produced
 		// were this: values the browser supplies, measured against a scale they
 		// were never meant to be on.
-		expect(offScaleValues({ top: 2, right: 1, bottom: 2, left: 1 }, 'padding', index)).toEqual([]);
+		expect(offScale({ top: 2, right: 1, bottom: 2, left: 1 }, 'padding')).toEqual([]);
 	});
 
 	it('pins the floor from both sides', () => {
 		// 4px is `p-1` on Tailwind — a real step somebody chose. 3px is not a
 		// step in any scale.
-		expect(offScaleValues({ top: 4, right: 0, bottom: 0, left: 0 }, 'padding', index)).toEqual([
+		expect(offScale({ top: 4, right: 0, bottom: 0, left: 0 }, 'padding')).toEqual([
 			{ side: 'top', property: 'padding', value: '4px' },
 		]);
-		expect(offScaleValues({ top: 3, right: 0, bottom: 0, left: 0 }, 'padding', index)).toEqual([]);
+		expect(offScale({ top: 3, right: 0, bottom: 0, left: 0 }, 'padding')).toEqual([]);
 	});
 
 	it('measures the floor against the magnitude, so a negative margin still counts', () => {
 		// A negative margin is as deliberate as a positive one; only its size
 		// says whether anybody chose it.
-		expect(offScaleValues({ top: -20, right: 0, bottom: 0, left: 0 }, 'margin', index)).toEqual([
+		expect(offScale({ top: -20, right: 0, bottom: 0, left: 0 }, 'margin')).toEqual([
 			{ side: 'top', property: 'margin', value: '-20px' },
 		]);
 	});
@@ -207,21 +231,21 @@ describe('offScaleValues', () => {
 		// against a `byValue` that holds `24px`, matched nothing, and was reported
 		// off-scale — contradicting the policy the comment two lines above it states
 		// verbatim, and doing it even where the token *is* indexed.
-		expect(offScaleValues({ top: 0, right: 0, bottom: 0, left: -24 }, 'margin', index)).toEqual([]);
+		expect(offScale({ top: 0, right: 0, bottom: 0, left: -24 }, 'margin')).toEqual([]);
 	});
 
 	it('still reports a negative margin that is genuinely off the scale', () => {
 		// The other half: making the lookup unsigned must not silence the finding,
 		// and the value the reader is shown stays the one the CSS says.
-		expect(offScaleValues({ top: 0, right: 0, bottom: 0, left: -13 }, 'margin', index)).toEqual([
+		expect(offScale({ top: 0, right: 0, bottom: 0, left: -13 }, 'margin')).toEqual([
 			{ side: 'left', property: 'margin', value: '-13px' },
 		]);
 	});
 
 	it('says nothing at all when the page declares no tokens', () => {
-		const empty = { byName: new Map(), byValue: new Map(), usedWith: new Map(), spaceBase: null };
+		const empty = { byName: new Map(), byValue: new Map(), usedWith: new Map() };
 
-		expect(offScaleValues({ top: 22, right: 0, bottom: 0, left: 0 }, 'padding', empty)).toEqual([]);
+		expect(offScale({ top: 22, right: 0, bottom: 0, left: 0 }, 'padding', empty)).toEqual([]);
 	});
 
 	it('says nothing about a rem-declared scale used correctly', () => {
@@ -234,41 +258,47 @@ describe('offScaleValues', () => {
 
 		const rem = readTokens();
 
-		expect(offScaleValues({ top: 16, right: 16, bottom: 16, left: 16 }, 'padding', rem)).toEqual([]);
-		expect(offScaleValues({ top: 24, right: 0, bottom: 24, left: 0 }, 'margin', rem)).toEqual([]);
+		expect(offScale({ top: 16, right: 16, bottom: 16, left: 16 }, 'padding', rem)).toEqual([]);
+		expect(offScale({ top: 24, right: 0, bottom: 24, left: 0 }, 'margin', rem)).toEqual([]);
 	});
 
-	it('says nothing about the space group when the page generates its scale', () => {
-		// Measured on a correct 45-element Tailwind v4 page: 30 `fuera de la
-		// escala` findings, four per padded element, every one false. The scale is
-		// one `--spacing` multiplied per utility, so there is no `--space-4` for
-		// 16px to match and this function's premise — that a scale can be
-		// enumerated — does not hold. Silence is the only honest answer left.
-		document.head.replaceChildren();
-		styleSheet(':root { --spacing: 0.25rem; }');
-		styleSheet('.p-4 { padding: calc(var(--spacing) * 4); }');
+	it('says nothing about an edge that came through a token', () => {
+		// A value the cascade says came through a token is on the page's scale by
+		// construction, whatever the number is and whether or not the index can
+		// enumerate the scale it came from. This is what a generated scale looks
+		// like from here: `calc(var(--spacing) * 4)` resolves to 16px that no
+		// `--space-4` will ever match.
+		expect(
+			offScaleValues(
+				{ top: 16, right: 0, bottom: 0, left: 0 },
+				'padding',
+				index,
+				new Map([['padding-top', { token: '--spacing', value: 'calc(var(--spacing) * 4)' }]]),
+			),
+		).toEqual([]);
+	});
 
-		const generative = readTokens();
-
-		expect(offScaleValues({ top: 13, right: 16, bottom: 13, left: 16 }, 'padding', generative)).toEqual(
+	it('says nothing about an edge nothing on this element declares', () => {
+		expect(offScaleValues({ top: 22, right: 0, bottom: 0, left: 0 }, 'padding', index, new Map())).toEqual(
 			[],
 		);
-		expect(offScaleValues({ top: 22, right: 0, bottom: 0, left: 0 }, 'margin', generative)).toEqual([]);
 	});
 
-	it('still measures against an enumerated scale on a page that has a hairline token', () => {
-		// The suppression must key on the multiplication, not on the smallest
-		// length the page declares: a `--border-hairline: 1px` read as a base
-		// would switch this auditor off wherever one exists.
-		document.head.replaceChildren();
-		styleSheet(':root { --border-hairline: 1px; --space-4: 1rem; }');
-		styleSheet('.card { padding: var(--space-4); border-top: var(--border-hairline) solid; }');
-
-		const enumerated = readTokens();
-
-		expect(offScaleValues({ top: 13, right: 0, bottom: 0, left: 0 }, 'padding', enumerated)).toEqual([
-			{ side: 'top', property: 'padding', value: '13px' },
-		]);
+	it('says nothing about a margin the page declared as auto', () => {
+		// `margin: 0 auto` computes to half the leftover space — 70px on one
+		// viewport, 192px on another — and measuring that against a spacing scale
+		// measures the window.
+		expect(
+			offScaleValues(
+				{ top: 0, right: 70, bottom: 0, left: 70 },
+				'margin',
+				index,
+				new Map([
+					['margin-right', { token: null, value: 'auto' }],
+					['margin-left', { token: null, value: 'auto' }],
+				]),
+			),
+		).toEqual([]);
 	});
 
 	it('reports a margin whose matching value is a token used only for a different kind of property', () => {
@@ -282,7 +312,7 @@ describe('offScaleValues', () => {
 			spaceBase: null,
 		};
 
-		const found = offScaleValues({ top: 0, right: 18, bottom: 0, left: 0 }, 'margin', typeIndex);
+		const found = offScale({ top: 0, right: 18, bottom: 0, left: 0 }, 'margin', typeIndex);
 
 		expect(found).toEqual([{ side: 'right', property: 'margin', value: '18px' }]);
 	});
@@ -295,23 +325,27 @@ const styleSheet = (css: string): void => {
 };
 
 /**
- * A view that reports `edge` for every padding and margin edge of every element.
+ * A view that reports the given edge value for every padding and margin of the
+ * elements named, and answers for the rest as jsdom does.
  *
- * jsdom computes nothing a declaration did not write, so a value the *browser*
- * supplies — a list's `40px`, a button's `6px` — cannot exist here without
- * standing in for the engine that supplies it.
+ * jsdom computes nothing a declaration did not write, and resolves no `var()`
+ * at all, so neither a value the *browser* supplies — a list's `40px`, a
+ * button's `6px` — nor one a token resolves to can exist here without standing
+ * in for the engine that produces it.
  */
-const computing = (edge: string): Window =>
+const computing = (edges: Map<Element, string>): Window =>
 	({
 		document,
-		getComputedStyle: (element: Element) =>
-			element === document.documentElement
+		getComputedStyle: (element: Element) => {
+			const edge = edges.get(element);
+			return edge === undefined
 				? window.getComputedStyle(element)
 				: {
 						justifyContent: '',
 						getPropertyValue: (property: string) =>
 							property.startsWith('padding-') || property.startsWith('margin-') ? edge : '',
-					},
+					};
+		},
 	}) as unknown as Window;
 
 /** jsdom computes no layout, so every element's rect is stubbed directly. */
@@ -547,42 +581,107 @@ describe('createLayoutTool', () => {
 
 		const excludeHost = document.createElement('div');
 		const emitted: Finding[] = [];
-		await createLayoutTool({ excludeHost, view: computing('22px') }).start((batch) =>
-			emitted.push(...batch),
+		const view = computing(
+			new Map([
+				[declared, '22px'],
+				[supplied, '22px'],
+			]),
 		);
+		await createLayoutTool({ excludeHost, view }).start((batch) => emitted.push(...batch));
 		const scales = emitted.filter((finding) => finding.id.startsWith('layout:scale:'));
 
 		expect(scales.filter((finding) => finding.element === declared)).toHaveLength(4);
 		expect(scales.filter((finding) => finding.element === supplied)).toEqual([]);
 	});
 
-	it('says why it left the spacing scale alone instead of just going quiet', async () => {
-		// A zero nobody can explain is indistinguishable from a dead auditor, and
-		// this page is exactly the one that produces it: every padding is correct
-		// and none of them can be checked.
+	it('says nothing about a padding that came through a token the index lost', async () => {
+		// Bootstrap 5.3.3's `.btn`, in shape: the token is redefined in a narrower
+		// scope, so the document-global index holds `.btn-sm`'s 4px and the 6px on
+		// screen matches nothing in it. Six false findings on a real page, and the
+		// declaration says plainly where the value came from.
+		styleSheet(':root { --space-4: 16px; }');
+		styleSheet('.btn { --btn-padding-y: 0.375rem; padding: var(--btn-padding-y); }');
+		styleSheet('.btn-sm { --btn-padding-y: 0.25rem; }');
+
+		const button = document.createElement('button');
+		button.className = 'btn';
+		stubRect(button, { left: 0, top: 0, width: 80, height: 32 });
+		document.body.append(button);
+
+		const excludeHost = document.createElement('div');
+		const emitted: Finding[] = [];
+		await createLayoutTool({ excludeHost, view: computing(new Map([[button, '6px']])) }).start(
+			(batch) => emitted.push(...batch),
+		);
+
+		expect(emitted.filter((finding) => finding.id.startsWith('layout:scale:'))).toEqual([]);
+	});
+
+	it('says nothing about the margin an auto declaration resolves to', async () => {
+		// An `auto` margin computes to half the leftover space — 70px on a Bootstrap
+		// container at one width, 192px on a centred Tailwind `main` at another — so
+		// what this used to report was the viewport, on the most ordinary centring
+		// idiom there is. Spelled the way `mx-auto` compiles; Bootstrap writes the
+		// same thing as two longhands.
+		styleSheet(':root { --space-4: 16px; }');
+		styleSheet('.container { margin-inline: auto; }');
+
+		const centred = document.createElement('div');
+		centred.className = 'container';
+		stubRect(centred, { left: 70, top: 0, width: 500, height: 200 });
+		document.body.append(centred);
+
+		const excludeHost = document.createElement('div');
+		const emitted: Finding[] = [];
+		await createLayoutTool({ excludeHost, view: computing(new Map([[centred, '70px']])) }).start(
+			(batch) => emitted.push(...batch),
+		);
+
+		expect(emitted.filter((finding) => finding.id.startsWith('layout:scale:'))).toEqual([]);
+	});
+
+	it('measures a generated scale instead of going quiet about it', async () => {
+		// Tailwind v4's shape: one `--spacing` multiplied per utility, so there is
+		// no `--space-4` for 16px to match and the reverse index answers nothing
+		// for a padding that is perfectly on scale. This auditor used to suppress
+		// its whole space group on such a page and say so through `onSuppressed` —
+		// correct about what it could not enumerate, and blind to the one element
+		// here that is genuinely off any scale.
 		styleSheet(':root { --spacing: 0.25rem; }');
 		styleSheet('.p-4 { padding: calc(var(--spacing) * 4); }');
+		styleSheet('.p-13 { padding: 13px; }');
 
 		const container = document.createElement('div');
-		const cards = [0, 200].map((left) => {
-			const card = document.createElement('div');
-			card.className = 'p-4';
-			card.style.paddingTop = '13px';
-			stubRect(card, { left, top: 0, width: 50, height: 20 });
-			return card;
-		});
-		container.append(...cards);
+		const generated = document.createElement('div');
+		generated.className = 'p-4';
+		const arbitrary = document.createElement('div');
+		arbitrary.className = 'p-13';
+		for (const [left, element] of [
+			[0, generated],
+			[200, arbitrary],
+		] as const) {
+			stubRect(element, { left, top: 0, width: 50, height: 20 });
+			container.append(element);
+		}
 		document.body.append(container);
 
 		const excludeHost = document.createElement('div');
 		const emitted: Finding[] = [];
 		const skipped: string[] = [];
-		await createLayoutTool({ excludeHost, onSuppressed: (reason) => skipped.push(reason) }).start(
+		const view = computing(
+			new Map([
+				[generated, '16px'],
+				[arbitrary, '13px'],
+			]),
+		);
+		await createLayoutTool({ excludeHost, view, onSuppressed: (reason) => skipped.push(reason) }).start(
 			(batch) => emitted.push(...batch),
 		);
+		const scales = emitted.filter((finding) => finding.id.startsWith('layout:scale:'));
 
-		expect(emitted.filter((finding) => finding.id.startsWith('layout:scale:'))).toEqual([]);
-		expect(skipped).toHaveLength(1);
-		expect(skipped[0]).toContain('--spacing');
+		expect(scales.filter((finding) => finding.element === generated)).toEqual([]);
+		expect(scales.filter((finding) => finding.element === arbitrary)).toHaveLength(4);
+		// And nothing to explain, because nothing went unmeasured.
+		expect(skipped).toEqual([]);
 	});
 });

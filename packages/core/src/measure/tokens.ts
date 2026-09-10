@@ -14,19 +14,6 @@ export interface TokenIndex {
 	 * rules named via `var()` has no entry here at all — see `tokenFor`.
 	 */
 	usedWith: Map<string, Set<string>>;
-	/**
-	 * The token the page multiplies to produce its spacing, when that token is
-	 * the whole of its spacing scale — Tailwind v4's single `--spacing: 0.25rem`
-	 * behind every `calc(var(--spacing) * 4)`. Null on a page that enumerates its
-	 * scale step by step, including one that also multiplies a token somewhere
-	 * (Bootstrap 5's gutters), since there the scale can still be enumerated.
-	 *
-	 * A generative scale cannot be enumerated: there is no `--space-4` for 16px
-	 * to match, so `byValue` answers nothing for values that are perfectly on
-	 * scale. Naming the base is what lets `offScaleValues` say it cannot know,
-	 * instead of reporting every correct padding on the page.
-	 */
-	spaceBase: string | null;
 }
 
 const normalise = (value: string): string => value.trim();
@@ -82,24 +69,8 @@ const VAR_REFERENCE = /var\(\s*(--[a-zA-Z0-9_-]+)/g;
  * The value runs to the next `;`, which a string could legally contain
  * (`content: "a;b"`). A split there costs one bogus property name in a set
  * nothing will ever query, so it is not worth a parser.
- *
- * That trade is no longer only local, though: a quoted value whose text happens
- * to read as a spacing declaration — `content: "a; padding: calc(var(--x) * 4)"`
- * — seeds `spaceBase` from inside a string, and `spaceBase` silences the space
- * group for the whole page. Still not worth a parser, since the string has to
- * spell a multiplication onto a spacing property to do it, but the cost of being
- * wrong here is page-wide rather than one unread map entry.
  */
 const DECLARATION = /([-\w]+)\s*:([^;]*)/g;
-
-/**
- * A token being multiplied, in either operand order, with or without the
- * `var()` fallback a page may write. Only ever tested against a spacing
- * property, where multiplication means one thing: the page generates that scale
- * rather than declaring its steps.
- */
-const MULTIPLIED_TOKEN =
-	/var\(\s*(--[\w-]+)\s*(?:,[^)]*)?\)\s*\*|\*\s*var\(\s*(--[\w-]+)\s*(?:,[^)]*)?\)/;
 
 /**
  * Collapses margin/padding/gap longhands onto one "space" pool, since a
@@ -133,41 +104,6 @@ const propertyGroup = (property: string): string => {
 const OPAQUE_SHORTHANDS = new Set(['font', 'inset', 'inset-block', 'inset-inline']);
 
 /**
- * Whether the token the page multiplies is the whole of its spacing scale.
- *
- * One multiplied declaration is not a generated scale. Bootstrap 5's `.row`
- * writes `margin-top: calc(var(--bs-gutter-y) * -1)`, and a page that does that
- * *and* enumerates `--space-4` had its whole space group silenced under a note
- * saying the page's scale is generated — false about that page, and two real
- * findings hidden behind it. What separates the two shapes is whether any other
- * token *holding a spacing step* reaches a spacing property: on Tailwind v4
- * none does, since `--spacing` is the only token its spacing utilities name.
- *
- * "Holding a step" is the clause that keeps v4 suppressed, and it is not
- * decoration: `space-y-4` compiles to a `--tw-space-y-reverse: 0` used in a
- * `margin-block-start`, so a plain "any other token" test switches suppression
- * off — and the 30 false findings back on — for every v4 page using one of its
- * most ordinary utilities. A flag holding no length is not a scale, and neither
- * is a token this index never saw declared.
- */
-const generatesScale = (
-	base: string,
-	usedWith: Map<string, Set<string>>,
-	byName: Map<string, string>,
-	rootFontSize: number,
-): boolean => {
-	for (const [name, properties] of usedWith) {
-		if (name === base) continue;
-		const px = toPx(byName.get(name) ?? '', rootFontSize);
-		if (px === null || px === '0px') continue;
-		for (const property of properties) {
-			if (propertyGroup(property) === 'space') return false;
-		}
-	}
-	return true;
-};
-
-/**
  * Every custom property the page declares, indexed both ways, plus which
  * ordinary properties actually reached a value through each one.
  *
@@ -181,10 +117,6 @@ const generatesScale = (
  * one token's purpose leak into another's through a chain neither `tokenFor`
  * caller is asking about.
  *
- * The same walk also answers whether the page multiplies a token into its
- * spacing rather than declaring each step — see `spaceBase`, which is read off
- * the very declarations this pass is already looking at.
- *
  * Which rules count is `eachStyleRule`'s decision, shared with the typography
  * reader: notably a `@media` block that does not apply here declares nothing
  * this index may claim, since a token that resolves to nothing at the current
@@ -193,13 +125,8 @@ const generatesScale = (
 export const readTokens = (root: Document = document, view: Window = window): TokenIndex => {
 	const byName = new Map<string, string>();
 	const usedWith = new Map<string, Set<string>>();
-	let multiplied: string | null = null;
 
 	const recordUsage = (property: string, value: string): void => {
-		if (propertyGroup(property) === 'space' && multiplied === null) {
-			const found = MULTIPLIED_TOKEN.exec(value);
-			if (found) multiplied = found[1] ?? found[2];
-		}
 		if (OPAQUE_SHORTHANDS.has(property)) return;
 		for (const match of value.matchAll(VAR_REFERENCE)) {
 			const name = match[1];
@@ -249,14 +176,6 @@ export const readTokens = (root: Document = document, view: Window = window): To
 	const size = Number.parseFloat(view.getComputedStyle(root.documentElement).fontSize);
 	const rootFontSize = Number.isFinite(size) ? size : ROOT_FONT_SIZE;
 
-	// Asked here rather than inside the walk on purpose: a token's usage is only
-	// fully known once every rule has been read, so a check made while walking
-	// answers from whatever the sheets happened to declare first.
-	const spaceBase =
-		multiplied !== null && generatesScale(multiplied, usedWith, byName, rootFontSize)
-			? multiplied
-			: null;
-
 	for (const [name, value] of byName) {
 		record(value, name);
 		// Both forms, because the two directions of this index are read by
@@ -266,7 +185,7 @@ export const readTokens = (root: Document = document, view: Window = window): To
 		if (px !== null && px !== value) record(px, name);
 	}
 
-	return { byName, byValue, usedWith, spaceBase };
+	return { byName, byValue, usedWith };
 };
 
 /**

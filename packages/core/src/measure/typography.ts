@@ -1,4 +1,4 @@
-import { setsProperty } from './declarations.js';
+import { declaredValue } from './declarations.js';
 import { eachStyleRule } from './style-rules.js';
 import { tokenFor, type TokenIndex } from './tokens.js';
 
@@ -41,6 +41,8 @@ type Property = (typeof PROPERTIES)[number];
 const MAX_SAMPLE = 40;
 
 interface Candidate {
+	/** What the declaration says about the one property being ranked. */
+	value: string;
 	/** The `var()` name this declaration reached its value through, or null for a literal. */
 	name: string | null;
 	specificity: number;
@@ -301,70 +303,103 @@ export const readStyleRules = (root: Document, view: Window): FlatRule[] => {
 	return flat;
 };
 
-interface Resolution {
-	/** Which token each property reached its value through, or null for a literal. */
-	via: Record<Property, string | null>;
+export interface Winner {
+	/** The token the declaration named, or null when it named none. */
+	token: string | null;
 	/**
-	 * The properties the page's own CSS sets on the element itself.
+	 * What it says, as far as this one property is concerned — the component of a
+	 * shorthand that lands here, and empty when which component that is cannot be
+	 * told.
 	 *
-	 * Separate from `via` because `via === null` answers two questions at once
-	 * and only one of them is the auditor's: "declared here, with a literal" is
-	 * exactly what it exists to report, while "not declared here at all" — an
-	 * inherited font size, a user-agent margin — is something it must say nothing
-	 * about.
+	 * Carried because "declared" and "declared a length" are different: `margin:
+	 * 0 auto` computes to a number nobody chose, and an auditor measuring that
+	 * number against a spacing scale is measuring the viewport.
 	 */
-	declared: Set<Property>;
+	value: string;
+}
+
+export interface Declarations {
+	/**
+	 * The declaration that won for each property. A property nothing declares has
+	 * no entry at all.
+	 *
+	 * Absence and a null token are different answers, and conflating them is what
+	 * made both auditors report values nobody wrote: "declared here, with a
+	 * literal" is exactly what they exist to report, "not declared anywhere" — an
+	 * inherited font size, a user-agent margin — is something they must say
+	 * nothing about.
+	 */
+	winners: Map<string, Winner>;
+	/**
+	 * The properties the element itself declares, whatever an ancestor does.
+	 *
+	 * `winners` may hold an inherited answer; this never does, because an
+	 * inherited value is not editable on the element that shows it.
+	 */
+	here: Set<string>;
 }
 
 /**
- * Which token each property reached its value through — or null when the
- * winning declaration was a literal — and which of them this element declares
- * at all.
+ * What the page's own CSS declares for each of `properties` on this element:
+ * which token the winning declaration named, and whether the element declares
+ * the property at all.
+ *
+ * The question both auditors ask, so it is asked in one place — the typography
+ * reader has needed it since it existed, and the layout tool used to approximate
+ * it by looking values up in a map of every token the document declares, which
+ * cannot tell a value that came *through* a token from a value that merely
+ * equals one.
  *
  * Ranks every declaration of the property, `var()`-referencing or literal:
  * a literal can still win the cascade (inline, or higher specificity), and
  * discarding it before ranking is how a lower-priority `var()` rule would
  * wrongly get credited. A literal winner also blocks inheritance exactly like
- * a `var()` one does, so the ancestor walk stops at the first ancestor that
+ * a `var()` one does, so an `inherits` walk stops at the first ancestor that
  * declares the property at all, not the first that names a token.
  *
- * All five properties are ranked in one pass over the rules per ancestor rather
- * than one pass each. The rule list is the same for all five, and `node.matches`
+ * Every property is ranked in one pass over the rules per element rather than
+ * one pass each. The rule list is the same for all of them, and `node.matches`
  * and `specificityOf` — the two expensive calls — answer the same question
  * whichever property is being looked for, so scanning per property paid for both
- * five times over. On a 6,000-rule page that was the whole of the inspect
- * panel's 61 ms per reading. What each property resolves to is unchanged: they
- * never interact, so only how many times the same question gets asked moves.
+ * as many times over as there are properties. On a 6,000-rule page that was the
+ * whole of the inspect panel's 61 ms per reading. What each property resolves to
+ * is unchanged: they never interact, so only how many times the same question
+ * gets asked moves.
+ *
+ * `inherits` because only some of this is inherited. A font size comes down from
+ * an ancestor when nothing here sets it; a padding never does, and walking up for
+ * one would credit an ancestor's spacing decision to an element that made none.
  */
-const varReferences = (element: Element, rules: FlatRule[]): Resolution => {
-	const found = Object.fromEntries(PROPERTIES.map((property) => [property, null])) as Record<
-		Property,
-		string | null
-	>;
-	// Collected during the walk's first turn rather than by a pass of its own:
-	// that turn is already asking every matching rule about every property on
-	// this element, and a second `element.matches` pass over the whole document's
-	// rules is what a typography reading can least afford.
-	const declared = new Set<Property>();
+export const declarationsFor = (
+	element: Element,
+	rules: FlatRule[],
+	properties: readonly string[],
+	inherits: boolean,
+): Declarations => {
+	const winners = new Map<string, Winner>();
+	const here = new Set<string>();
 	// The properties nothing has declared yet. A property leaves as soon as some
 	// ancestor settles it, so a nearer declaration is never overruled by a
 	// farther one and the walk stops once every property has an answer.
-	const pending = new Set<Property>(PROPERTIES);
+	const pending = new Set<string>(properties);
 
 	let node: Element | null = element;
 	while (node && pending.size > 0) {
-		const winners = new Map<Property, Candidate>();
-		const here = node === element;
+		const ranked = new Map<string, Candidate>();
+		const own = node === element;
+		const inline = (node as HTMLElement).style;
 
-		for (const property of pending) {
-			const inline = (node as HTMLElement).style?.getPropertyValue(property);
-			if (inline) {
-				if (here) declared.add(property);
-				winners.set(property, {
-					name: varNameIn(inline),
+		if (inline) {
+			for (const property of pending) {
+				const value = declaredValue(inline, property);
+				if (value === null) continue;
+				if (own) here.add(property);
+				ranked.set(property, {
+					value,
+					name: varNameIn(value),
 					specificity: Number.MAX_SAFE_INTEGER,
 					order: Number.MAX_SAFE_INTEGER,
-					important: (node as HTMLElement).style.getPropertyPriority(property) === 'important',
+					important: inline.getPropertyPriority(property) === 'important',
 				});
 			}
 		}
@@ -381,36 +416,32 @@ const varReferences = (element: Element, rules: FlatRule[]): Resolution => {
 			// still being looked for costs nothing beyond the match itself.
 			let specificity = -1;
 			for (const property of pending) {
-				const value = rule.style.getPropertyValue(property);
-				if (!value) {
-					// A `font:` shorthand still awaiting `var()` substitution declares
-					// the size without expanding to it, so the value is absent while the
-					// declaration is not.
-					if (here && setsProperty(rule.style, property)) declared.add(property);
-					continue;
-				}
-				if (here) declared.add(property);
+				const value = declaredValue(rule.style, property);
+				if (value === null) continue;
+				if (own) here.add(property);
 				if (specificity < 0) specificity = specificityOf(rule.selectorText, node);
 				const candidate: Candidate = {
+					value,
 					name: varNameIn(value),
 					specificity,
 					order,
 					important: rule.style.getPropertyPriority(property) === 'important',
 				};
-				if (beats(candidate, winners.get(property))) winners.set(property, candidate);
+				if (beats(candidate, ranked.get(property))) ranked.set(property, candidate);
 			}
 		}
 
 		// Any declaration — literal or `var()` — settles this property and
 		// blocks the walk from crediting a farther ancestor.
-		for (const [property, winner] of winners) {
-			found[property] = winner.name;
+		for (const [property, winner] of ranked) {
+			winners.set(property, { token: winner.name, value: winner.value });
 			pending.delete(property);
 		}
+		if (!inherits) break;
 		node = node.parentElement;
 	}
 
-	return { via: found, declared };
+	return { winners, here };
 };
 
 /** The element's own text, excluding what its children contribute. */
@@ -437,11 +468,11 @@ export const readTypography = (
 	rules: FlatRule[] = readStyleRules(element.ownerDocument, view),
 ): Typography => {
 	const style = view.getComputedStyle(element);
-	const resolved = varReferences(element, rules);
+	const resolved = declarationsFor(element, rules, PROPERTIES, true);
 
 	const read = (property: Property): TypographyValue => {
 		const value = style.getPropertyValue(property);
-		const via = resolved.via[property];
+		const via = resolved.winners.get(property)?.token ?? null;
 		return {
 			value,
 			via,
@@ -449,7 +480,7 @@ export const readTypography = (
 			// already reach it through a token: that is the whole finding — the value
 			// exists in the system and somebody typed it by hand anyway. Undeclared,
 			// there is nothing here to replace with the token's name.
-			matches: via === null && resolved.declared.has(property) ? tokenFor(index, value, property) : null,
+			matches: via === null && resolved.here.has(property) ? tokenFor(index, value, property) : null,
 		};
 	};
 

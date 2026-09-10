@@ -12,86 +12,93 @@ that silently limits how much of the rest is actually reaching real pages.
 
 ## The auditors
 
-### `offScaleValues` cannot model a generated spacing scale
+### ~~`offScaleValues` cannot model a generated spacing scale~~ — closed by asking a different question
 
 Tailwind v4 declares one `--spacing: 0.25rem` and generates utilities as
 `calc(var(--spacing) * 4)`, so there is no `--space-4` for the reverse index to
-match. The scale is **generative**; `offScaleValues` is built on the premise
-that a scale can be enumerated.
+match. Measured on a correct v4 page: 63 false `fuera de la escala` findings, four
+per `p-*` element. The auditor **suppressed the whole space group** on such a page
+and said why through the `unavailable` channel — honest about what it could not
+enumerate, and blind to a `p-[13px]` on the same page.
 
-Measured on a correct 47-element v4 page: 63 false `fuera de la escala`
-findings, four per `p-*` element. The auditor now detects a multiplied base and
-**suppresses the space group**, surfacing why through the same `unavailable`
-channel the other tools use — silence where it cannot know, rather than a guess.
+**The premise was the problem, not the threshold.** "Does this px appear in a map
+of the page's token values" cannot be answered on a generated scale; "did the
+winning declaration for this edge name a token" can, and it is the question
+`typography.ts` had been asking all along. `declarationsFor` now answers it for
+both auditors, and `offScaleValues` reports an edge only where the winning
+declaration named nothing. `calc(var(--spacing) * 4)` names `--spacing`, so there
+is nothing to report; `p-[13px]` compiles to a literal `padding: 13px` and names
+nothing, so it is caught.
 
-The richer fix is to treat an integer or half-step multiple of the base as
-on-scale, which would keep catching an arbitrary `p-[13px]`. It was rejected on
-merit rather than for want of bundle space: v4's half-steps (`p-0.5`, `p-1.5`,
-`p-3.5`) collapse "multiple of the base" to roughly "any even px", and every
-fractional edge a browser produces on its own — a `21.44px` `<h1>` margin — would
-then fail it, which is the same class of false positive in a smaller costume.
-Anyone reopening this should start from that measurement.
+Measured in Chromium on a real `tailwindcss@4.3.3` build, layout findings: **1 → 5**
+— the suppression note gone, the whole generated scale silent on its merits, and
+four new findings, all four the arbitrary `p-[13px]` this could not see before. A
+true positive **gained**, not a count reduced.
 
-### What the suppression rests on, and what it costs on Bootstrap
+`spaceBase`, `generatesScale` and `MULTIPLIED_TOKEN` are gone with it, and so is
+the note. The richer alternative recorded here before — treating an integer or
+half-step multiple of the base as on-scale — stays rejected, and now for a second
+reason: it answers a question that no longer needs asking. The measurement that
+rejected it is worth keeping for its shape: v4's half-steps collapse "multiple of
+the base" to roughly "any even px", and every fractional edge a browser produces
+on its own — a `21.44px` `<h1>` margin — would fail it.
 
-Suppression fires only when the multiplied base is the page's *only* token
-reaching a space-group property with a nonzero length. Both halves of that were
-established by measurement, against two wrong guesses:
+### ~~What the suppression cost on Bootstrap~~ — closed by the same change
 
-- Firing on a single multiplied declaration was wrong. A page that enumerates a
-  scale *and* separately multiplies one unrelated token — Bootstrap's
-  `.row { margin-top: calc(var(--bs-gutter-y) * -1) }` alongside a `--space-*`
-  scale — had its space group silenced under a note asserting the page's scale
-  was generated. False statement, real findings hidden.
-- Requiring merely "no other space-group token" was also wrong, and worse.
-  Tailwind's `space-y-4` compiles to `--tw-space-y-reverse: 0` consumed by
-  `margin-block-start`, so that rule counts as another space-group token and
-  suppression switched off: **76 findings, 73 of them off-scale, on an entirely
-  on-scale page.** Hence the nonzero-length clause.
+About seventy `--bs-*` tokens reach space-group properties on Bootstrap 5.3.3, so
+suppression correctly did not fire and the page reported **nine** off-scale
+findings, all false. Both causes are now closed, and neither needed the fix this
+file predicted:
 
-The cost is on Bootstrap 5.3.3, and it is accepted rather than solved. About
-seventy `--bs-*` tokens reach space-group properties, so suppression correctly
-does not fire — that scale *is* enumerated — and the page reports **nine**
-off-scale findings, all false. They rest on two pre-existing weaknesses the old
-over-eager suppression happened to hide:
-
-- ~~`offScaleValues` cannot see through `calc(var(--x) * -1)`, so a negative
-  gutter margin reads as an arbitrary value (three of the nine).~~ **Fixed.** The
-  index is now asked about the edge's magnitude, which is the policy the comment
-  above the check already stated: a `-24px` margin pulled from a `--space-6` is on
-  the scale, and the browser has already resolved the `calc` to px by the time
-  `readBoxModel` sees it. The finding still quotes the signed value.
-- `byName` holds one value per token name, so a token redefined in a narrower
+- ~~`offScaleValues` cannot see through `calc(var(--x) * -1)` (three of the
+  nine).~~ **Fixed** earlier, by asking the index about the edge's magnitude.
+- ~~`byName` holds one value per token name, so a token redefined in a narrower
   scope loses the other value; six `.btn` 6px paddings are flagged because the
-  value they match was overwritten (six of the nine).
+  value they match was overwritten.~~ **Closed without touching `byName`.**
+  `.btn` writes `padding: var(--bs-btn-padding-y) var(--bs-btn-padding-x)`, and the
+  declaration names its tokens whatever the flat index later did to their values.
+  This file used to say "fix `byName` and Bootstrap goes quiet on its own"; what
+  actually silenced it was never asking `byName` in the first place.
 
-Fix the second and Bootstrap goes quiet on its own, without touching the
-suppression rule.
+Measured on a real Bootstrap 5.3.3 page, layout findings **8 → 0**: the six `.btn`
+paddings and two `margin-left/right: 70px` findings on `.container`, whose `auto`
+margins the engine resolves against the viewport. Nothing else on that page
+changed.
 
-### What the declared-only rule does not cover
+An `auto` declaration is now skipped by name: the number it computes to is the
+layout's, not a decision. The same applies to the `inherit` family.
 
-Three residuals, each seen on a real page while measuring the fix above:
+### What asking the declaration does not cover
 
-- **A keyword declaration whose computed value nobody chose.** Bootstrap's
-  `.container` writes `margin-right: auto; margin-left: auto`, which the engine
-  resolves to `70px` at that viewport: declared, so the rule above keeps it, and
-  reported as `margin-left: 70px fuera de la escala`. Two false findings on that
-  page. What would close it is asking what the winning declaration *says* rather
-  than only whether it exists — the same `via` machinery item 2 of this pass is
-  about.
-- **A `font:` shorthand carrying a `var()` is invisible to `via`.** `font:
-  var(--text-lg)/1.2 serif` does not expand into longhands until substitution, so
-  `via` resolves to null while the value did come through a token. The declared
-  check sees it (it reads the enumerated names, where the shorthand does appear),
-  so the pair now reports a hardcoded value on CSS that already uses the token.
-  Prevalence is low — the `font` shorthand is rare in the target ecosystem — but
-  the direction is the wrong one.
+Residuals, each seen on a real page while measuring the two fixes above:
+
+- ~~**A keyword declaration whose computed value nobody chose.**~~ **Closed** in the
+  same pass: an `auto` or `inherit` declaration is skipped by name.
+- ~~**A `font:` shorthand carrying a `var()` is invisible to `via`.**~~ **Closed**,
+  in the honest direction rather than the convenient one. The shorthand's value is
+  now read by name — Chromium answers `getPropertyValue('font')` while answering
+  `""` for `font-size` — and a shorthand carrying several components declares its
+  properties *without* attributing a token to any of them, because
+  `font: var(--text-lg)/1.2 serif` says nothing about which of the three the token
+  was spent on. What remains is that `!important` on such a shorthand is not seen
+  when ranking (`getPropertyPriority` answers for the longhand, which is empty),
+  so a `padding: … !important` shorthand can lose a rank it should win.
 - **A token the page never referenced can still answer any question.** Bootstrap's
   `h5 { font-size: 1.25rem }` is declared and literal, and the only token holding
   1.25rem is `--bs-navbar-brand-font-size`, so the finding names it. The value is
   genuinely hardcoded; the token named is nonsense. This is the unused-token
   fallback in `tokenFor`, already recorded under Tests and tooling, seen here for
   the first time on a real stylesheet.
+- **A two-component axis shorthand is left unattributed.** `padding-inline: 12px
+  16px` sets the left edge from one of the two and which one depends on the writing
+  direction, so both edges read as declared through nothing and are measured
+  against the scale. The four-side shorthands *are* attributed per component, which
+  is what keeps `margin: 0 auto` quiet and `padding: 13px 22px` reported.
+- **The cascade resolver lives in `measure/typography.ts`.** It is no longer only
+  about typography — the layout tool calls it — and it sits there because
+  `specificityOf` and `beats` do. A `measure/cascade.ts` holding the four of them
+  plus `readStyleRules` is the tidy-up; it was not done in the same pass as the
+  behaviour change, on purpose.
 
 ### A gradient or an image behind the text means no contrast reading at all
 
