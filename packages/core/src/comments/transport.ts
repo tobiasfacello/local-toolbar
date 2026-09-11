@@ -1,8 +1,12 @@
 import { requestViaBridge } from '../bridge.js';
+import type { AgentRequest } from './requests.js';
 import type { Comment, CommentRect } from './types.js';
 
 const SYNC = 'local-toolbar:agent-sync';
 const ACKS = 'local-toolbar:agent-acks';
+const REQUESTS = 'local-toolbar:agent-requests';
+const RESULTS = 'local-toolbar:agent-results';
+const HEALTH = 'local-toolbar:agent-health';
 const CAPTURE = 'local-toolbar:capture';
 
 /** Where the agent daemon listens. Loopback only: nothing here should be remote. */
@@ -17,6 +21,15 @@ export const DAEMON_ORIGIN = 'http://127.0.0.1:7331';
  * them. Pushing only on mutation and on load lost that entire session — the
  * browser held the comments, the daemon had never heard of them, and nothing
  * short of a reload would say so.
+ *
+ * `pollAcks`'s own health probe reuses these same two constants for an
+ * unrelated reason: a `setTimeout` chain armed by `flush`/`schedule` can
+ * still be ticking when `stop()` clears the *next* one, because `flush` is
+ * async and can finish arming a new timer after `stop()` already ran and saw
+ * nothing to clear — a page mounted and torn down between two ticks leaks a
+ * chain `stop()` can never reach. `pollAcks` cannot leak that way: it only
+ * ever reacts to the `poller` interval `stop()` already clears synchronously,
+ * so it is the only safe place to retry indefinitely.
  */
 const RETRY_BASE_MS = 2000;
 const RETRY_MAX_MS = 30000;
@@ -40,6 +53,10 @@ interface AckReply {
 	ids?: string[];
 }
 
+interface RequestsReply {
+	requests?: AgentRequest[];
+}
+
 /**
  * Called with the ids the agent resolved on its side.
  *
@@ -49,6 +66,18 @@ interface AckReply {
  * it, the next push would resurrect the comment it just finished.
  */
 export type AckHandler = (ids: string[]) => void;
+
+/**
+ * Answers one request the agent queued.
+ *
+ * Handed in rather than imported: turning a request into a result touches the
+ * DOM, the fiber tree and the findings store, none of which this file knows
+ * about — that is `comments/requests.ts`'s `executeRequest`, wired in by
+ * `bootstrap.ts` once the overlay it needs exists. This file's job stays
+ * exactly what it already was for acks — reach the daemon, by whichever route
+ * is open, on the schedule that already runs.
+ */
+export type RequestHandler = (request: AgentRequest) => Promise<unknown>;
 
 /**
  * Below the daemon's 8 MB body limit, with room for the JSON around the images.
@@ -125,6 +154,33 @@ const groupByOrigin = (comments: Comment[]): Map<string, Comment[]> => {
 };
 
 /**
+ * Tries the extension relay, then loopback, and says when neither answered.
+ *
+ * Both legs are here for the reason they are everywhere in this file: the
+ * extension relays when it is there, and the npm path reaches loopback from the
+ * page directly. What a reply *means* stays the caller's business — a status the
+ * daemon chose is an answer to a poll and a failure to a push — so each leg is
+ * passed as the code that reads its own reply, and the one thing all of them
+ * agreed on is what this returns: `null` for nobody listening at all.
+ */
+const reachDaemon = async <T>(
+	relay: () => Promise<T>,
+	loopback: () => Promise<T>,
+): Promise<T | null> => {
+	try {
+		return await relay();
+	} catch {
+		// No extension relaying for this page. On the npm path the page and the
+		// daemon are both on localhost, so a direct request works.
+	}
+	try {
+		return await loopback();
+	} catch {
+		return null;
+	}
+};
+
+/**
  * Mirrors the open set to the local agent daemon, one PUT per origin.
  *
  * Still silent on failure: the daemon is optional, there may be no agent
@@ -138,7 +194,10 @@ const groupByOrigin = (comments: Comment[]): Map<string, Comment[]> => {
  * started daemon receives, and a delta against a state it never had would leave
  * it permanently wrong.
  */
-export const createAgentTransport = (onAck: AckHandler = () => {}) => {
+export const createAgentTransport = (
+	onAck: AckHandler = () => {},
+	onRequest: RequestHandler = () => Promise.resolve(null),
+) => {
 	let reachable = false;
 	/** The set waiting to go out. Null once everything has been delivered. */
 	let pending: Comment[] | null = null;
@@ -147,6 +206,22 @@ export const createAgentTransport = (onAck: AckHandler = () => {}) => {
 	let delay = RETRY_BASE_MS;
 	/** Origins the daemon is holding comments for, so they can be emptied later. */
 	let held = new Set<string>();
+	// The `flush`/`sending` guard's counterpart for this loop. A round used to
+	// finish well inside the 2s interval it runs on, so two overlapping calls
+	// was a theoretical concern; a request round now does real DOM work — box
+	// model reads, a full audit — that can outlast 2s on a heavy page, or wait
+	// out a relay that never answers. Nothing downstream breaks if two rounds
+	// do overlap (the daemon's own `claimed` flag stops a request from being
+	// handed out twice), but starting a second round before the first has
+	// finished asking the same origin the same questions is still waste this
+	// flag is free to avoid.
+	let polling = false;
+	// Backoff state for `pollAcks`'s own health probe, paced the same way a
+	// comment push retry already is, but kept separate from `delay`/`timer`:
+	// those belong to `schedule`'s `setTimeout` chain, which is exactly what
+	// this state has to avoid (see `RETRY_BASE_MS`'s doc comment).
+	let probeDelay = RETRY_BASE_MS;
+	let nextProbeAt = 0;
 
 	const applyAck = (reply: SyncReply | null): void => {
 		const ids = reply?.resolvedByAgent ?? [];
@@ -159,40 +234,204 @@ export const createAgentTransport = (onAck: AckHandler = () => {}) => {
 	 * Same two routes as a push, in the same order and for the same reasons: the
 	 * extension relays when it is there, and the npm path reaches loopback from
 	 * the page directly.
+	 *
+	 * Null rather than an empty list when nothing answered at all: "the agent
+	 * resolved nothing" and "nobody was listening" are the same value to a caller
+	 * that only counts ids, and `pollAcks` has to tell them apart to know whether
+	 * the channel is still alive.
+	 *
+	 * A status the daemon chose is not that case, though — it is still an answer,
+	 * so it stays an empty list. A daemon from an older release answers 404 here
+	 * (observed in the browser against the published one), and calling that
+	 * "unreachable" would put "no agent listening" in front of a user whose agent
+	 * is listening, and re-probe `/health` on every round for the life of the tab.
 	 */
-	const askAcks = async (origin: string): Promise<string[]> => {
-		try {
-			return (await requestViaBridge<AckReply>(ACKS, { origin }))?.ids ?? [];
-		} catch {
-			// No extension relaying for this page.
-		}
-		try {
-			const response = await fetch(
-				`${DAEMON_ORIGIN}/acks?origin=${encodeURIComponent(origin)}`,
-			);
-			if (!response.ok) return [];
-			return ((await response.json()) as AckReply).ids ?? [];
-		} catch {
-			return [];
-		}
+	const askAcks = (origin: string): Promise<string[] | null> =>
+		reachDaemon(
+			async () => (await requestViaBridge<AckReply>(ACKS, { origin }))?.ids ?? [],
+			async () => {
+				const response = await fetch(
+					`${DAEMON_ORIGIN}/acks?origin=${encodeURIComponent(origin)}`,
+				);
+				if (!response.ok) return [];
+				return ((await response.json()) as AckReply).ids ?? [];
+			},
+		);
+
+	/**
+	 * Asks one origin's worth of queued requests, by whichever route is open.
+	 *
+	 * Same two routes as `askAcks`, in the same order and for the same reasons:
+	 * the extension relays when it is there, the npm path reaches loopback from
+	 * the page directly. Null means the same thing here as there.
+	 */
+	const claimRequests = (origin: string): Promise<AgentRequest[] | null> =>
+		reachDaemon(
+			async () => (await requestViaBridge<RequestsReply>(REQUESTS, { origin }))?.requests ?? [],
+			async () => {
+				// This document, not only its origin. An origin can have several tabs open
+				// on different routes, and a request the agent aimed at one of them must
+				// not be claimed here. The relay leg sends no URL of its own: the service
+				// worker takes it from the sender tab, which is the browser's account of
+				// it rather than this page's.
+				const response = await fetch(
+					`${DAEMON_ORIGIN}/requests?origin=${encodeURIComponent(origin)}` +
+						`&url=${encodeURIComponent(location.href)}`,
+				);
+				if (!response.ok) return [];
+				return ((await response.json()) as RequestsReply).requests ?? [];
+			},
+		);
+
+	/**
+	 * Hands the daemon the answer to one request, so the agent's `await` on the
+	 * other end can stop waiting on it.
+	 *
+	 * Silent on failure like every other leg of this poll: the daemon can vanish
+	 * between claiming a request and this call landing (the user closed the
+	 * terminal mid-poll), and there is nothing this page can do about that beyond
+	 * letting the agent's own timeout — which exists for exactly this — take
+	 * over instead.
+	 */
+	const settleRequest = async (id: string, result: unknown): Promise<void> => {
+		// The one leg that reads nothing back, not even the status: there is no
+		// answer to an answer, and a daemon that refused it is the same dead end
+		// as a daemon that vanished.
+		await reachDaemon<unknown>(
+			() => requestViaBridge(RESULTS, { id, result }),
+			() =>
+				fetch(`${DAEMON_ORIGIN}/results`, {
+					method: 'PUT',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ id, result }),
+				}),
+		);
 	};
 
 	/**
-	 * One round of asking, across the origins the daemon is holding for us.
+	 * Whether a daemon answers on loopback at all, with nothing origin-specific
+	 * about the question — by the same two routes as everything else here.
 	 *
-	 * `held` is the guard that keeps this honest. A page with nothing on the
-	 * daemon has nothing to be told, so it asks nothing — otherwise every dev page
-	 * running the overlay would put a request on someone else's app every two
-	 * seconds for the lifetime of the tab.
+	 * `pollAcks` reaches for this only when it has neither a held origin nor an
+	 * established `reachable` to go on: a page with no comments starts in that
+	 * state and, absent a mutation, never leaves it, since a push (`flush`
+	 * below) can never speak to whether a daemon exists when it has nothing in
+	 * it to answer for.
+	 */
+	const probeHealth = async (): Promise<boolean> =>
+		(await reachDaemon(
+			async () => {
+				await requestViaBridge(HEALTH, {});
+				return true;
+			},
+			async () => (await fetch(`${DAEMON_ORIGIN}/health`)).ok,
+		)) ?? false;
+
+	/**
+	 * One round of asking — both what the agent resolved and what it is asking
+	 * the browser to do — across whichever origins are worth the trip.
+	 *
+	 * `held.size > 0` used to be the whole guard: a page with nothing on the
+	 * daemon has nothing to be told, so it asked nothing. That reasoning is
+	 * complete for acks, which only ever answer a comment this page itself
+	 * pushed. It is not complete for requests: the agent can queue one for an
+	 * origin that never held a comment, because a request is not a reply to
+	 * anything the browser sent. `held` fills only from a landed push of open
+	 * comments, so a page with none of those never gets an entry — and under
+	 * the old guard its request channel was dead on arrival, not slow, no
+	 * matter how long the daemon had one waiting.
+	 *
+	 * `reachable` is the other half of the guard now, established either by a
+	 * landed push (`flush`) or, when there was nothing to push, by
+	 * `probeHealth` right here — throttled by `probeDelay`/`nextProbeAt` rather
+	 * than tried on every tick, for the same reason a comment push backs off:
+	 * a daemon that never answers must not be asked every two seconds for the
+	 * life of the tab. Deliberately not a `setTimeout` chain like the comment
+	 * retry's — see `RETRY_BASE_MS`'s doc comment for why that would leak.
+	 *
+	 * That throttle is symmetric: a round that stops reaching the daemon drops
+	 * `reachable` and re-enters the same ramp. Without it the guard only ratcheted
+	 * one way, and a daemon killed mid-session left the page fetching at the 2s
+	 * cadence for the life of the tab — the very outcome the ramp exists to
+	 * prevent, arrived at from the other side. Reaching the ramp needs no `held`
+	 * clause any more either: an origin only enters `held` from a push that
+	 * landed, so a non-empty `held` already implied `reachable`, and the extra
+	 * clause is exactly what kept a dead daemon from ever being backed off.
 	 */
 	const pollAcks = async (): Promise<void> => {
-		if (held.size === 0) return;
+		if (polling) return;
 		// A backgrounded tab has no pin anyone is looking at. Chrome throttles the
 		// timer there anyway; skipping makes that explicit rather than incidental.
 		if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-		for (const origin of held) {
-			const ids = await askAcks(origin);
-			if (ids.length > 0) onAck(ids);
+		if (!reachable && Date.now() < nextProbeAt) return;
+
+		polling = true;
+		// `onAck` and `onRequest` are caller-supplied, and everything below awaits
+		// one or the other. Neither throws today — `executeRequest` always
+		// resolves by construction, `resolveMany` is plain synchronous store
+		// logic — but if either ever does, the bare assignments this replaced
+		// would leave `polling` stuck true and silently disable every poll,
+		// comment acks included, for the rest of the tab's life.
+		// Whether any leg of this round failed to reach a daemon at all, which is
+		// the same evidence about the channel that a failed `probeHealth` is.
+		let unreached = false;
+		try {
+			if (!reachable) {
+				reachable = await probeHealth();
+				if (!reachable) {
+					probeDelay = Math.min(probeDelay * 2, RETRY_MAX_MS);
+					nextProbeAt = Date.now() + probeDelay;
+					return;
+				}
+				probeDelay = RETRY_BASE_MS;
+			}
+
+			// An ack answers "what did the agent resolve for a comment somebody
+			// pushed", so every origin the push landed for is a legitimate question —
+			// including origins that are not this page's own, since one tab's extension
+			// storage can carry comments left on another port (see `originOf` above).
+			// With nothing held, this page's own origin is still worth asking about: it
+			// is the one the user is looking at, and reachability says a daemon is there
+			// to answer.
+			const ackOrigins: Iterable<string> = held.size > 0 ? held : [location.origin];
+			for (const origin of ackOrigins) {
+				const ids = await askAcks(origin);
+				if (ids === null) unreached = true;
+				else if (ids.length > 0) onAck(ids);
+			}
+
+			// A request asks "what work should *this document* do", which is only ever
+			// `location.origin` — `onRequest` executes against this DOM and nothing
+			// else. Claiming over `held` let a tab holding :8000's comments take a
+			// `run_audit` queued for :8000, run it here, and settle it as the answer:
+			// confident `file:line` computed from the wrong application, handed to a
+			// machine that then edits code on the strength of it. Unconditional, not
+			// gated on `held`, because a request is not a reply to anything the browser
+			// sent and can be queued for a page that never pushed a comment.
+			//
+			// Executed and settled one at a time rather than in parallel: a request
+			// runs real DOM work (`readBoxModel`, an audit) against the same page this
+			// poll itself has to keep sharing the main thread with, and there is rarely
+			// more than one in flight for a single developer's tab anyway.
+			const requests = await claimRequests(location.origin);
+			if (requests === null) unreached = true;
+			else
+				for (const request of requests) {
+					const result = await onRequest(request);
+					await settleRequest(request.id, result);
+				}
+
+			if (unreached) {
+				reachable = false;
+				nextProbeAt = Date.now() + probeDelay;
+			} else {
+				// A round that landed is the same evidence a successful probe is, so the
+				// next failure starts the ramp from the base rather than from wherever a
+				// long-ago outage left it.
+				probeDelay = RETRY_BASE_MS;
+			}
+		} finally {
+			polling = false;
 		}
 	};
 
@@ -200,25 +439,27 @@ export const createAgentTransport = (onAck: AckHandler = () => {}) => {
 		// Trimmed per origin, because the ceiling applies to this PUT's body and
 		// each origin gets its own.
 		const payload = { origin, comments: trimForSync(comments) };
-		try {
-			applyAck(await requestViaBridge<SyncReply>(SYNC, payload));
-			return true;
-		} catch {
-			// No extension relaying for this page. On the npm path the page and the
-			// daemon are both on localhost, so a direct request works.
-		}
-		try {
-			const response = await fetch(`${DAEMON_ORIGIN}/comments`, {
-				method: 'PUT',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify(payload),
-			});
-			if (!response.ok) return false;
-			applyAck((await response.json()) as SyncReply);
-			return true;
-		} catch {
-			return false;
-		}
+		// The one leg where a status the daemon chose is a failure rather than an
+		// answer: a refused push is one that has to be offered again, so this reads
+		// `!ok` as `false` where the polls above read it as an empty answer.
+		return (
+			(await reachDaemon(
+				async () => {
+					applyAck(await requestViaBridge<SyncReply>(SYNC, payload));
+					return true;
+				},
+				async () => {
+					const response = await fetch(`${DAEMON_ORIGIN}/comments`, {
+						method: 'PUT',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify(payload),
+					});
+					if (!response.ok) return false;
+					applyAck((await response.json()) as SyncReply);
+					return true;
+				},
+			)) ?? false
+		);
 	};
 
 	/**
@@ -228,7 +469,9 @@ export const createAgentTransport = (onAck: AckHandler = () => {}) => {
 	 * one: there is nothing an agent could be waiting for. Every dev page running
 	 * the overlay with no comments syncs exactly that at load, and retrying it
 	 * would put a failing request on someone else's app every few seconds for the
-	 * lifetime of the tab.
+	 * lifetime of the tab. `pollAcks`'s own health probe covers the case this
+	 * reasoning used to miss — a request queued for an origin that never held a
+	 * comment — on its own, safer schedule; see its doc comment.
 	 */
 	const schedule = (): void => {
 		if (timer !== null || pending === null) return;
@@ -263,7 +506,9 @@ export const createAgentTransport = (onAck: AckHandler = () => {}) => {
 		}
 
 		sending = false;
-		// Having nothing to send is not evidence either way about the daemon.
+		// Having nothing to send is not evidence either way about the daemon —
+		// `pollAcks`'s own `probeHealth` is what actually answers that question
+		// when there is nothing here to ask it with.
 		if (groups.size > 0) reachable = landed;
 
 		if (landed) {
@@ -287,7 +532,11 @@ export const createAgentTransport = (onAck: AckHandler = () => {}) => {
 			pending = comments;
 			void flush();
 		},
-		/** Whether the last push landed. Surfaced so the UI can say "no agent listening". */
+		/**
+		 * Whether a daemon last answered — a landed push when there was something
+		 * to push, `pollAcks`'s bare health probe when there was not. Surfaced so
+		 * the UI can say "no agent listening".
+		 */
 		reachable: (): boolean => reachable,
 		/**
 		 * Drops any armed retry, and stops asking for resolutions.

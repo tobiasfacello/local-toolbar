@@ -70,11 +70,28 @@ const loadServiceWorker = (
 	return state;
 };
 
-const send = (state: FakeChrome, message: unknown, tabId: number | undefined) =>
+/**
+ * Sends one message, with the origin the browser would report for the frame it
+ * came from.
+ *
+ * Overridable, and `null` for absent, because the agent channel now turns on it:
+ * the worker stamps the sender's origin over whatever the payload claimed.
+ */
+const send = (
+	state: FakeChrome,
+	message: unknown,
+	tabId: number | undefined,
+	origin: string | null = 'http://localhost:5173',
+	url: string | null = 'http://localhost:5173/checkout',
+) =>
 	new Promise<{ error: string | null; result: unknown }>((resolvePromise) => {
 		state.listener?.(
 			message,
-			{ tab: tabId === undefined ? undefined : { id: tabId, windowId: 1 } },
+			{
+				tab: tabId === undefined ? undefined : { id: tabId, windowId: 1 },
+				...(origin === null ? {} : { origin }),
+				...(url === null ? {} : { url }),
+			},
 			(reply) => resolvePromise(reply as { error: string | null; result: unknown }),
 		);
 	});
@@ -224,6 +241,88 @@ describe('service worker', () => {
 		);
 	});
 
+	it('claims for the tab that asked, not for the origin the page named', async () => {
+		// Same shape as the ack check above — the daemon holds these and the page
+		// claims them on its own poll — with one difference that is the whole
+		// point: the origin comes from the sender, not from the payload. Believing
+		// the payload let any script in the page claim the audit an agent queued
+		// for another port, and the daemon cannot tell: the relay's fetch carries
+		// no Origin of its own.
+		const fetchMock = vi.fn().mockResolvedValue({
+			ok: true,
+			json: async () => ({ requests: [{ id: 'r1', kind: 'audit', params: {} }] }),
+		});
+		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
+		const payload = { origin: 'http://localhost:9999' };
+		const reply = await send(state, { type: 'agent-requests', payload }, 7);
+
+		expect(reply.result).toEqual({ requests: [{ id: 'r1', kind: 'audit', params: {} }] });
+		// The document as well as the origin, and the sender's for both: a request the
+		// agent aimed at one route must not be claimed by another tab on the same port.
+		expect(fetchMock.mock.calls[0]?.[0]).toBe(
+			'http://127.0.0.1:7331/requests?origin=http%3A%2F%2Flocalhost%3A5173' +
+				'&url=http%3A%2F%2Flocalhost%3A5173%2Fcheckout',
+		);
+	});
+
+	it('stamps the answer with the tab that produced it, overwriting any claim in it', async () => {
+		const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
+		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
+		const payload = { id: 'r1', result: { findings: [] }, origin: 'http://localhost:9999' };
+		const reply = await send(state, { type: 'agent-results', payload }, 7);
+
+		expect(reply.error).toBe(null);
+		expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:7331/results');
+		expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'PUT' });
+		expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+			id: 'r1',
+			result: { findings: [] },
+			origin: 'http://localhost:5173',
+		});
+	});
+
+	it('refuses the agent channel when it cannot tell which document is asking', async () => {
+		// Fail closed rather than fall back to the payload: an unknown sender is
+		// exactly the case where the payload's own claim is worth nothing. The page
+		// is not stranded — its transport reads a failed relay as "no extension
+		// here" and goes to loopback, where the browser stamps a real Origin.
+		const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
+
+		for (const message of [
+			{ type: 'agent-requests', payload: { origin: 'http://localhost:5173' } },
+			{ type: 'agent-results', payload: { id: 'r1', result: null } },
+		]) {
+			// Neither field: `origin` is the newer of the two and `url` is what the
+			// worker derives one from, so a sender carrying either is still knowable.
+			const reply = await send(state, message, 7, null, null);
+			expect(reply.error).toBe('no sender origin to act for');
+		}
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it('asks the daemon whether it is there at all', async () => {
+		// The page's own poll reaches this channel only when it has no comments
+		// held and has not already confirmed a daemon — a push can never speak to
+		// whether one exists when there is nothing in it to answer for.
+		const fetchMock = vi.fn().mockResolvedValue({
+			ok: true,
+			json: async () => ({ ok: true, signature: 'local-toolbar-bridge' }),
+		});
+		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
+		const reply = await send(state, { type: 'agent-health', payload: {} }, 7);
+
+		expect(reply.error).toBe(null);
+		expect(fetchMock.mock.calls[0]?.[0]).toBe('http://127.0.0.1:7331/health');
+	});
+
+	it('reports a daemon health check that answered badly', async () => {
+		const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 500 });
+		const state = loadServiceWorker(executeScript, { fetch: fetchMock });
+		const reply = await send(state, { type: 'agent-health', payload: {} }, 7);
+		expect(reply.error).toBe('daemon answered 500');
+	});
+
 	it('refuses a capture with no rect rather than capturing the whole tab', async () => {
 		const state = loadServiceWorker(executeScript);
 		const reply = await send(state, { type: 'capture', payload: {} }, 7);
@@ -245,9 +344,9 @@ const mountBridge = (
 ) => {
 	// The bridge marks documentElement so the main world can tell "no extension"
 	// from "the extension is thinking" without waiting out a timeout.
-	const marked = new Set<string>();
+	const marked = new Map<string, string>();
 	const target = Object.assign(new EventTarget(), {
-		documentElement: { setAttribute: (name: string) => marked.add(name) },
+		documentElement: { setAttribute: (name: string, value: string) => marked.set(name, value) },
 		marked,
 	});
 	// eslint-disable-next-line no-new-func
@@ -329,9 +428,9 @@ describe('bridge', () => {
 		const sendMessage = vi.fn((_m: unknown, cb: (reply: unknown) => void) =>
 			cb({ error: null, result: null }),
 		);
-		const marked = new Set<string>();
+		const marked = new Map<string, string>();
 		const target = Object.assign(new EventTarget(), {
-			documentElement: { setAttribute: (name: string) => marked.add(name) },
+			documentElement: { setAttribute: (name: string, value: string) => marked.set(name, value) },
 		});
 		// eslint-disable-next-line no-new-func
 		new Function('chrome', 'document', read('bridge.js'))(
@@ -340,6 +439,46 @@ describe('bridge', () => {
 		);
 
 		expect(marked.has('data-local-toolbar-bridge')).toBe(true);
+		// The value says this relay echoes a request's own id back. It lives on the
+		// same attribute so an older page bundle keeps seeing the marker it looks for.
+		expect(marked.get('data-local-toolbar-bridge')).toBe('2');
+	});
+
+	it('unwraps a correlated request and echoes its id back with the reply', async () => {
+		// Without the echo the page cannot tell two replies on one channel apart, and
+		// the first to arrive resolves both. Unwrapping matters just as much: forwarded
+		// whole, the envelope would reach the service worker as the payload and every
+		// handler would read undefined out of it.
+		const sendMessage = vi.fn((message: { payload: unknown }, cb: (reply: unknown) => void) =>
+			cb({ error: null, result: `saw ${JSON.stringify(message.payload)}` }),
+		);
+		const reply = (await mountBridge(
+			{ runtime: { sendMessage, lastError: undefined } },
+			'local-toolbar:storage',
+			{ ltId: '7', payload: { action: 'get', key: 'k' } },
+		)) as { result: unknown; ltId?: string };
+
+		expect(reply.result).toBe('saw {"action":"get","key":"k"}');
+		expect(reply.ltId).toBe('7');
+	});
+
+	it('adds no id to the reply for a page bundle that sent none', async () => {
+		// An older bundle listens once and reads whatever arrives; an id it never
+		// asked for is harmless, but the absence is what pins the two shapes apart.
+		const sendMessage = vi.fn((_m: unknown, cb: (reply: unknown) => void) =>
+			cb({ error: null, result: null }),
+		);
+		const reply = (await mountBridge(
+			{ runtime: { sendMessage, lastError: undefined } },
+			'local-toolbar:storage',
+			{ action: 'get', key: 'k' },
+		)) as { ltId?: string };
+
+		expect(sendMessage.mock.calls[0]?.[0]).toEqual({
+			type: 'storage',
+			payload: { action: 'get', key: 'k' },
+		});
+		expect('ltId' in reply).toBe(false);
 	});
 
 	it('serves every channel the overlay depends on', async () => {
@@ -347,6 +486,9 @@ describe('bridge', () => {
 			'local-toolbar:load-axe',
 			'local-toolbar:agent-sync',
 			'local-toolbar:agent-acks',
+			'local-toolbar:agent-requests',
+			'local-toolbar:agent-results',
+			'local-toolbar:agent-health',
 			'local-toolbar:capture',
 			'local-toolbar:storage',
 		]) {

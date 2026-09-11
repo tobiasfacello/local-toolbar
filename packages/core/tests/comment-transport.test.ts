@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BRIDGE_ATTRIBUTE } from '../src/bridge.js';
 import {
 	createAgentTransport,
 	MAX_SYNC_BYTES,
 	trimForSync,
 } from '../src/comments/transport.js';
+import type { AgentRequest } from '../src/comments/requests.js';
 import type { Comment } from '../src/comments/types.js';
 
 const comment = (id: string, url: string): Comment => ({
@@ -33,26 +35,40 @@ let pushes: Push[] = [];
 let listening = false;
 /** What the daemon answers with, so the ack path can be exercised. */
 let reply: unknown = {};
-/** Every GET /acks the transport made, in order. */
+/** Every GET /acks or GET /requests the transport made, in order. */
 let asked: string[] = [];
 /** What GET /acks answers with. */
 let acks: string[] = [];
+/** What GET /requests answers with. */
+let claimed: AgentRequest[] = [];
+/** Every PUT /results the transport made, in order, already parsed. */
+let settled: Array<{ id: string; result: unknown }> = [];
 
 beforeEach(() => {
 	vi.useFakeTimers();
 	pushes = [];
 	asked = [];
 	acks = [];
+	claimed = [];
+	settled = [];
 	listening = false;
 	reply = {};
 	vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
 		if (!listening) return Promise.reject(new TypeError('Failed to fetch'));
-		if (init?.method !== 'PUT') {
-			asked.push(String(url));
-			return Promise.resolve({ ok: true, json: async () => ({ ids: acks }) } as Response);
+		const path = new URL(String(url)).pathname;
+		if (init?.method === 'PUT' && path === '/results') {
+			settled.push(JSON.parse(String(init.body)) as { id: string; result: unknown });
+			return Promise.resolve({ ok: true, json: async () => ({ ok: true }) } as Response);
 		}
-		pushes.push(JSON.parse(String(init.body)) as Push);
-		return Promise.resolve({ ok: true, json: async () => reply } as Response);
+		if (init?.method === 'PUT') {
+			pushes.push(JSON.parse(String(init.body)) as Push);
+			return Promise.resolve({ ok: true, json: async () => reply } as Response);
+		}
+		asked.push(String(url));
+		if (path === '/requests') {
+			return Promise.resolve({ ok: true, json: async () => ({ requests: claimed }) } as Response);
+		}
+		return Promise.resolve({ ok: true, json: async () => ({ ids: acks }) } as Response);
 	});
 });
 
@@ -63,6 +79,16 @@ afterEach(() => {
 
 /** Lets the in-flight pushes settle without advancing the retry clock. */
 const settle = () => vi.advanceTimersByTimeAsync(0);
+
+/**
+ * The claim URL, which names this document and not only its origin.
+ *
+ * An origin can have several tabs open on different routes, and a request the
+ * agent aimed at one of them must not be claimed by another.
+ */
+const requestsFor = (origin: string) =>
+	`http://127.0.0.1:7331/requests?origin=${encodeURIComponent(origin)}` +
+	`&url=${encodeURIComponent(location.href)}`;
 
 const ids = (push: Push) => push.comments.map((item) => item.id);
 
@@ -170,10 +196,11 @@ describe('reaching a daemon that started later', () => {
 		expect(pushes.length).toBe(landed);
 	});
 
-	it('does not badger an absent daemon when there is nothing to hand over', async () => {
+	it('does not badger an absent daemon with a comment push when there is nothing to hand over', async () => {
 		// Every dev page with the overlay on and no comments syncs an empty set at
-		// load. Retrying that forever would put a failing request on someone
-		// else's app every few seconds, for nothing an agent could want.
+		// load. There is genuinely nothing to PUT in that case — retrying is a
+		// `/health` probe now (see the describe block below), never a `/comments`
+		// push with an empty body.
 		const transport = createAgentTransport();
 		transport.sync([]);
 		await settle();
@@ -193,6 +220,63 @@ describe('reaching a daemon that started later', () => {
 		await vi.advanceTimersByTimeAsync(120000);
 
 		expect(pushes).toEqual([]);
+	});
+});
+
+describe('probing for a daemon before there is anything to push it', () => {
+	it('learns a daemon is there even with nothing to sync yet', async () => {
+		// This is the state a page with zero comments starts in and, absent a
+		// mutation, never leaves: nothing pushed, nothing held. A push has no way
+		// to report on a daemon it never had anything to send — `/health` is what
+		// turns that silence into an actual answer.
+		const transport = createAgentTransport();
+		transport.sync([]);
+		await settle();
+		expect(transport.reachable()).toBe(false);
+
+		listening = true;
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(transport.reachable()).toBe(true);
+	});
+
+	it('backs off instead of hammering a daemon that never answers', async () => {
+		// The regression `held` originally existed to prevent: a page with
+		// nothing to say must not poll a nonexistent daemon at the 2s cadence
+		// `pollAcks` itself runs on, for the life of the tab. `probeHealth` rides
+		// the same capped backoff a comment-push retry already gets, rather than
+		// running unconditionally on every tick.
+		let healthCalls = 0;
+		vi.stubGlobal('fetch', (url: string) => {
+			if (new URL(String(url)).pathname === '/health') healthCalls += 1;
+			return Promise.reject(new TypeError('Failed to fetch'));
+		});
+
+		const transport = createAgentTransport();
+		transport.sync([]);
+		await settle();
+
+		// The first probe waits for `pollAcks`'s own first tick at 2s (there is no
+		// immediate attempt the way a comment push gets from `sync` itself).
+		// Cumulative windows from there land at 2s, 6s, 14s, 30s, then every 30s
+		// once the ceiling is reached: 60s, 90s, 120s — seven attempts inside
+		// 120s total, not the sixty a bare 2s cadence would produce.
+		await vi.advanceTimersByTimeAsync(120000);
+
+		expect(healthCalls).toBe(7);
+	});
+
+	it('keeps the acks/requests round off the whole time no daemon has ever answered', async () => {
+		// `pollAcks` itself must stay quiet regardless of how the backoff above is
+		// paced — this is the guard `held` alone used to provide, now shared with
+		// `reachable()`.
+		const transport = createAgentTransport();
+		transport.sync([]);
+		await settle();
+
+		await vi.advanceTimersByTimeAsync(120000);
+
+		expect(asked).toEqual([]);
 	});
 });
 
@@ -250,13 +334,36 @@ describe('learning about a resolution without a reload', () => {
 
 		await vi.advanceTimersByTimeAsync(2000);
 
-		expect(asked).toEqual(['http://127.0.0.1:7331/acks?origin=http%3A%2F%2Flocalhost%3A8000']);
+		// Acks and queued requests are two questions on the same round, not two
+		// separate schedules — but they carry different origins on purpose: an ack
+		// answers a comment pushed from any port this tab holds, a request is work
+		// only this document can do.
+		expect(asked).toEqual([
+			'http://127.0.0.1:7331/acks?origin=http%3A%2F%2Flocalhost%3A8000',
+			requestsFor(location.origin),
+		]);
 	});
 
-	it('says nothing when the daemon holds nothing for this page', async () => {
-		// Every dev page running the overlay with no comments would otherwise put a
-		// request on someone else's app every two seconds for the life of the tab.
+	it('asks about this page on its own behalf once a daemon is confirmed running, even with nothing held', async () => {
+		// This is the defect the widened guard exists to fix: a page with no
+		// comments never gets an entry in `held`, but a daemon that answers at all
+		// is reason enough to ask about the one origin this page can speak for.
 		listening = true;
+		createAgentTransport();
+
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(asked).toEqual([
+			'http://127.0.0.1:7331/health',
+			`http://127.0.0.1:7331/acks?origin=${encodeURIComponent(location.origin)}`,
+			requestsFor(location.origin),
+		]);
+	});
+
+	it('never asks anything when there is no daemon to confirm', async () => {
+		// The regression `held` originally existed to prevent, still checked here
+		// directly: a page with nothing held and no daemon reachable must not poll
+		// at all, not even the health probe that could have widened the guard.
 		createAgentTransport();
 
 		await vi.advanceTimersByTimeAsync(6000);
@@ -286,6 +393,411 @@ describe('learning about a resolution without a reload', () => {
 
 		expect(asked).toEqual([]);
 	});
+});
+
+describe('answering requests the agent queued', () => {
+	/** Puts an origin on the daemon, which is what gives the page something to be asked about. */
+	const handOver = async (transport: { sync: (comments: Comment[]) => void }) => {
+		listening = true;
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+	};
+
+	it('claims a queued request, executes it, and reports the answer back', async () => {
+		const onRequest = vi.fn().mockResolvedValue({ findings: [] });
+		const transport = createAgentTransport(undefined, onRequest);
+		await handOver(transport);
+
+		claimed = [{ id: 'r1', kind: 'audit', params: {} }];
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(onRequest).toHaveBeenCalledWith({ id: 'r1', kind: 'audit', params: {} });
+		expect(settled).toEqual([{ id: 'r1', result: { findings: [] } }]);
+	});
+
+	it('executes nothing when the daemon has nothing queued', async () => {
+		const onRequest = vi.fn();
+		const transport = createAgentTransport(undefined, onRequest);
+		await handOver(transport);
+
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(onRequest).not.toHaveBeenCalled();
+		expect(settled).toEqual([]);
+	});
+
+	it('settles every request claimed in the same round, one at a time', async () => {
+		const onRequest = vi.fn(async (request: AgentRequest) => `done ${request.id}`);
+		const transport = createAgentTransport(undefined, onRequest);
+		await handOver(transport);
+
+		claimed = [
+			{ id: 'r1', kind: 'audit', params: {} },
+			{ id: 'r2', kind: 'inspect', params: {} },
+		];
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(settled).toEqual([
+			{ id: 'r1', result: 'done r1' },
+			{ id: 'r2', result: 'done r2' },
+		]);
+	});
+
+	it('answers null when no executor is wired, rather than leaving the request unsettled', async () => {
+		// `bootstrap.ts` always wires one, but a caller that only cares about acks
+		// — every test above this describe block — must not have to supply a
+		// second argument, and the daemon still deserves an answer either way.
+		const transport = createAgentTransport();
+		await handOver(transport);
+
+		claimed = [{ id: 'r1', kind: 'audit', params: {} }];
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(settled).toEqual([{ id: 'r1', result: null }]);
+	});
+});
+
+describe('claiming a request for a page that never held a comment', () => {
+	it('still claims a request queued for this origin, with a daemon that is actually running', async () => {
+		// The reported defect: `held` fills only from a landed push of *open
+		// comments*. `store.load()` calls `sync([])` on every page with nothing
+		// saved, which never touches `held` at all — so the poll `held` used to
+		// gate on stayed off for the entire life of the tab, no matter how long a
+		// request sat queued for this exact origin, with the daemon answering
+		// every other question just fine.
+		listening = true;
+		const onRequest = vi.fn().mockResolvedValue({ findings: [] });
+		const transport = createAgentTransport(undefined, onRequest);
+		transport.sync([]); // what `store.load()` sends for a page with no comments
+		await settle();
+
+		claimed = [{ id: 'r1', kind: 'audit', params: {} }];
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(onRequest).toHaveBeenCalledWith({ id: 'r1', kind: 'audit', params: {} });
+		expect(settled).toEqual([{ id: 'r1', result: { findings: [] } }]);
+	});
+});
+
+describe('claiming a request for the document that will actually run it', () => {
+	it('never claims work queued for another origin, while still holding its comments', async () => {
+		// The Critical this splits the two origin sets over: `held` is not this
+		// page's origin set — one tab's extension storage carries comments left on
+		// every localhost port. Claiming over `held` let a tab on this origin take
+		// a request the agent queued for :8000, run it against *this* document, and
+		// settle it as the answer: confident `file:line` from the wrong app, into a
+		// machine that then edits code on the strength of it.
+		listening = true;
+		const onRequest = vi.fn().mockResolvedValue({ findings: [] });
+		const transport = createAgentTransport(undefined, onRequest);
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+		asked = [];
+
+		acks = ['a'];
+		claimed = [{ id: 'r1', kind: 'audit', params: {} }];
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(asked).toContain(requestsFor(location.origin));
+		expect(asked).not.toContain(requestsFor('http://localhost:8000'));
+		// The ack half is legitimately every held origin, and stays that way.
+		expect(asked).toContain('http://127.0.0.1:7331/acks?origin=http%3A%2F%2Flocalhost%3A8000');
+	});
+});
+
+describe('a daemon that goes away mid-session', () => {
+	/** Counts every attempt, including the ones that never reach a daemon. */
+	const countingFetch = (alive: { now: boolean }, calls: string[]) => {
+		vi.stubGlobal('fetch', (url: string) => {
+			calls.push(new URL(String(url)).pathname);
+			if (!alive.now) return Promise.reject(new TypeError('Failed to fetch'));
+			return Promise.resolve({
+				ok: true,
+				json: async () => ({ ok: true, ids: [], requests: [] }),
+			} as Response);
+		});
+	};
+
+	/** Gets `reachable` established with nothing held, then kills the daemon. */
+	const establishThenKill = async (alive: { now: boolean }, calls: string[]) => {
+		const transport = createAgentTransport();
+		transport.sync([]);
+		await settle();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(transport.reachable()).toBe(true);
+		alive.now = false;
+		calls.length = 0;
+		return transport;
+	};
+
+	it('backs off again instead of asking every two seconds for the life of the tab', async () => {
+		// `reachable` only ever ratcheted one way: once true, nothing set it back,
+		// so a daemon that died mid-session left the page fetching on the 2s
+		// cadence forever — the exact outcome `probeHealth`'s backoff exists to
+		// prevent, reintroduced from the other side.
+		const alive = { now: true };
+		const calls: string[] = [];
+		countingFetch(alive, calls);
+		const transport = await establishThenKill(alive, calls);
+
+		// Seven ticks. The first is the round that discovers the daemon is gone,
+		// which re-arms the probe at the base delay; from there the ramp doubles
+		// (2s, 4s, 8s) and the ticks in between are skipped entirely.
+		await vi.advanceTimersByTimeAsync(14000);
+
+		expect(transport.reachable()).toBe(false);
+		expect(calls).toEqual(['/acks', '/requests', '/health', '/health']);
+	});
+
+	it('leaves nothing armed when the overlay unmounts after a failed round', async () => {
+		// The leak the health probe was deliberately kept off a `setTimeout` chain
+		// to avoid: nothing this backoff arms may outlive the poller interval
+		// `stop()` clears synchronously.
+		const alive = { now: true };
+		const calls: string[] = [];
+		countingFetch(alive, calls);
+		const transport = await establishThenKill(alive, calls);
+
+		await vi.advanceTimersByTimeAsync(2000);
+		const afterFailure = calls.length;
+		transport.stop();
+		alive.now = true;
+		await vi.advanceTimersByTimeAsync(120000);
+
+		expect(calls.length).toBe(afterFailure);
+	});
+
+	it('does not call a daemon gone just because it answered with a status', async () => {
+		// Found in the browser, against the published daemon: it has no GET
+		// /requests route yet and answers 404. That is an answer, so the channel is
+		// up — treating it as gone would put "no agent listening" in front of a
+		// user whose agent is listening, and re-probe `/health` on every round for
+		// the life of the tab.
+		const calls: string[] = [];
+		vi.stubGlobal('fetch', (url: string) => {
+			const path = new URL(String(url)).pathname;
+			calls.push(path);
+			if (path === '/requests') {
+				return Promise.resolve({ ok: false, status: 404, json: async () => ({}) } as Response);
+			}
+			return Promise.resolve({ ok: true, json: async () => ({ ok: true, ids: [] }) } as Response);
+		});
+
+		const transport = createAgentTransport();
+		transport.sync([]);
+		await settle();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(transport.reachable()).toBe(true);
+
+		calls.length = 0;
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(calls).toEqual(['/acks', '/requests']);
+	});
+
+	it('comes back on its own once the daemon answers again', async () => {
+		const alive = { now: true };
+		const calls: string[] = [];
+		countingFetch(alive, calls);
+		const transport = await establishThenKill(alive, calls);
+
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(transport.reachable()).toBe(false);
+
+		alive.now = true;
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(transport.reachable()).toBe(true);
+	});
+});
+
+describe('reaching the daemon through the extension relay', () => {
+	afterEach(() => {
+		document.documentElement.removeAttribute(BRIDGE_ATTRIBUTE);
+	});
+
+	/** Answers one DOM event the way `apps/extension/src/bridge.js` would, once. */
+	const answerOnce = (request: string, detail: unknown, seen: string[]) => {
+		document.addEventListener(
+			request,
+			() => {
+				seen.push(request);
+				document.dispatchEvent(new CustomEvent(`${request}:done`, { detail }));
+			},
+			{ once: true },
+		);
+	};
+
+	it('claims and settles a request through the bridge, never paying the direct-fetch timeout', async () => {
+		// Regression for the gap the extension's own channel tables used to leave:
+		// `local-toolbar:agent-requests` and `local-toolbar:agent-results` are
+		// dispatched here exactly as `apps/extension/src/bridge.js` now relays
+		// them. Advancing only one poll interval (2s), well under the bridge's own
+		// 3s timeout, is what proves nothing here is waiting that timeout out.
+		document.documentElement.setAttribute(BRIDGE_ATTRIBUTE, '');
+		listening = true; // a safety net only — nothing in this test should reach fetch.
+		const relayed: string[] = [];
+		const onRequest = vi.fn().mockResolvedValue({ findings: [] });
+		const transport = createAgentTransport(undefined, onRequest);
+
+		answerOnce('local-toolbar:agent-sync', { error: null, result: { resolvedByAgent: [] } }, relayed);
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+
+		answerOnce('local-toolbar:agent-acks', { error: null, result: { ids: [] } }, relayed);
+		answerOnce(
+			'local-toolbar:agent-requests',
+			{ error: null, result: { requests: [{ id: 'r1', kind: 'audit', params: {} }] } },
+			relayed,
+		);
+		answerOnce('local-toolbar:agent-results', { error: null, result: null }, relayed);
+
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(relayed).toEqual([
+			'local-toolbar:agent-sync',
+			'local-toolbar:agent-acks',
+			'local-toolbar:agent-requests',
+			'local-toolbar:agent-results',
+		]);
+		expect(onRequest).toHaveBeenCalledWith({ id: 'r1', kind: 'audit', params: {} });
+		// The fallback this test's stub would have recorded, had anything fallen
+		// through to it instead of the bridge answering.
+		expect(asked).toEqual([]);
+		expect(pushes).toEqual([]);
+	});
+
+	it('learns a daemon is there through the bridge, with nothing to push it', async () => {
+		// Same shape as the request/result pair above, for `probeHealth`: a page
+		// with no comments has nothing to relay through `local-toolbar:agent-sync`,
+		// so this is the one channel that has to work standing on its own. It
+		// only runs from `pollAcks`'s own first tick, not from `sync` itself — see
+		// `pollAcks`'s doc comment for why it is not driven by `flush`.
+		document.documentElement.setAttribute(BRIDGE_ATTRIBUTE, '');
+		const relayed: string[] = [];
+		const transport = createAgentTransport();
+
+		answerOnce('local-toolbar:agent-health', { error: null, result: { ok: true } }, relayed);
+		transport.sync([]);
+		await settle();
+
+		await vi.advanceTimersByTimeAsync(2000);
+
+		expect(relayed).toContain('local-toolbar:agent-health');
+		expect(transport.reachable()).toBe(true);
+		expect(asked).toEqual([]);
+		expect(pushes).toEqual([]);
+	});
+});
+
+describe('not starting a second round while one is still in flight', () => {
+	it('waits for the first round to finish asking before a later interval starts another', async () => {
+		// The relay gap above made this a real risk rather than a theoretical one:
+		// `claimRequests` alone can now take as long as a relay that never answers,
+		// which can outlast the 2s interval this poll runs on.
+		//
+		// A plain object rather than a `let`: TypeScript narrows a `let` reassigned
+		// only inside a nested closure to `never` at a later read (a known
+		// control-flow-analysis quirk), which a property on an object sidesteps.
+		const release: { acks: (() => void) | null } = { acks: null };
+		let ackCalls = 0;
+		let requestCalls = 0;
+
+		vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+			const path = new URL(String(url)).pathname;
+			if (init?.method === 'PUT' && path === '/comments') {
+				return Promise.resolve({ ok: true, json: async () => ({}) } as Response);
+			}
+			if (path === '/acks') {
+				ackCalls += 1;
+				// Hangs until the test releases it — standing in for a relay, or a
+				// request round's own DOM work, that has not answered yet.
+				return new Promise<Response>((resolve) => {
+					release.acks = () => resolve({ ok: true, json: async () => ({ ids: [] }) } as Response);
+				});
+			}
+			requestCalls += 1;
+			return Promise.resolve({ ok: true, json: async () => ({ requests: [] }) } as Response);
+		});
+
+		const transport = createAgentTransport();
+		transport.sync([comment('a', 'http://localhost:8000/')]);
+		await settle();
+
+		// Two full interval windows pass while the first ack check is still
+		// pending. Without the guard, the second tick would call `askAcks` again.
+		await vi.advanceTimersByTimeAsync(4000);
+
+		expect(ackCalls).toBe(1);
+		expect(requestCalls).toBe(0);
+
+		release.acks?.();
+		await settle();
+
+		expect(ackCalls).toBe(1);
+		expect(requestCalls).toBe(1);
+	});
+});
+
+/**
+ * Restores whatever `unhandledRejection` listeners were already registered
+ * (Vitest installs its own, to fail a run over one) once `run` settles.
+ *
+ * `onAck` and `onRequest` are caller-supplied and, today, never throw — but
+ * proving `pollAcks` recovers when one does necessarily means making one
+ * throw, and `setInterval(() => void pollAcks(), ...)` discards that promise
+ * by design, exactly as it does when nothing throws. Without lifting Vitest's
+ * own listener out of the way for that one window, this test's rejection
+ * would still report as a run-failing "unhandled error" alongside the passing
+ * assertion that is the actual point of the test.
+ */
+const withSuppressedRejections = async (run: () => Promise<void>): Promise<void> => {
+	const existing = process.listeners('unhandledRejection');
+	process.removeAllListeners('unhandledRejection');
+	process.on('unhandledRejection', () => {});
+	try {
+		await run();
+	} finally {
+		process.removeAllListeners('unhandledRejection');
+		for (const listener of existing) process.on('unhandledRejection', listener as NodeJS.UnhandledRejectionListener);
+	}
+};
+
+describe('keeping a caller-supplied callback from stranding the poll', () => {
+	it('resets `polling` after onAck throws, so the very next tick still runs', () =>
+		withSuppressedRejections(async () => {
+			// Dormant today — `resolveMany` is plain synchronous store logic — but a
+			// `polling` flag stuck true after any future exception would silently
+			// disable every poll for the rest of the tab's life, acks included.
+			listening = true;
+			const onAck = vi.fn(() => {
+				throw new Error('boom');
+			});
+			const transport = createAgentTransport(onAck);
+			transport.sync([comment('a', 'http://localhost:8000/')]);
+			await settle();
+
+			acks = ['a'];
+			await vi.advanceTimersByTimeAsync(2000);
+			await vi.advanceTimersByTimeAsync(2000);
+
+			expect(onAck).toHaveBeenCalledTimes(2);
+		}));
+
+	it('resets `polling` after onRequest throws, so the very next tick still runs', () =>
+		withSuppressedRejections(async () => {
+			listening = true;
+			const onRequest = vi.fn().mockRejectedValue(new Error('boom'));
+			const transport = createAgentTransport(undefined, onRequest);
+			transport.sync([comment('a', 'http://localhost:8000/')]);
+			await settle();
+
+			claimed = [{ id: 'r1', kind: 'audit', params: {} }];
+			await vi.advanceTimersByTimeAsync(2000);
+			await vi.advanceTimersByTimeAsync(2000);
+
+			expect(onRequest).toHaveBeenCalledTimes(2);
+		}));
 });
 
 describe('pushing more than the daemon accepts', () => {

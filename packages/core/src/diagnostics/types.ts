@@ -1,8 +1,8 @@
 import type { ResolvedContext } from '../engine/types.js';
 
-export type FindingKind = 'a11y' | 'layout-shift' | 'interaction' | 'open-graph';
+export type FindingKind = 'a11y' | 'layout-shift' | 'interaction' | 'open-graph' | 'layout' | 'typography';
 
-/** The impact scale axe uses. Only accessibility findings carry one. */
+/** The impact scale axe uses, borrowed by every auditor that judges impact. */
 export type Severity = 'critical' | 'serious' | 'moderate' | 'minor';
 
 export const SEVERITY_ORDER: Severity[] = ['critical', 'serious', 'moderate', 'minor'];
@@ -28,13 +28,14 @@ export interface Finding {
 	/** Null until resolved, and when resolution fails. */
 	context: ResolvedContext | null;
 	/**
-	 * Accessibility findings only.
+	 * Set by the auditors that judge impact — `a11y`, `layout`, `typography` — and
+	 * null for the ones that measure a quantity instead.
 	 *
 	 * A layout shift does not have a severity, it has a score; an interaction has
-	 * a duration. Forcing all three onto one scale would make "critical" mean
-	 * "blocks a user" in one tab and "is annoying" in another, and a single
-	 * filter would silently conflate them. Performance tools sort by `magnitude`
-	 * instead.
+	 * a duration. Forcing those onto the same scale would make "critical" mean
+	 * "blocks a user" in one tab and "is annoying" in another, and a single filter
+	 * would silently conflate them. The performance tools carry `magnitude`
+	 * instead, and sort after everything that has a severity.
 	 */
 	severity: Severity | null;
 	/** Sort key for performance findings: a CLS score, a duration in ms. */

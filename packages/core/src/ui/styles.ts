@@ -605,6 +605,29 @@ export const overlayCss = `
   align-items: baseline;
 }
 
+/*
+ * Only the findings panel's rows carry \`role="button"\` — the Open Graph
+ * sheet's own \`lt-issue\` rows have nothing to click through to, so they stay
+ * plain list items rather than gaining an affordance they cannot act on.
+ */
+.lt-issue[role="button"] {
+  padding: var(--lt-space-4);
+  margin: calc(var(--lt-space-4) * -1);
+  border-radius: var(--lt-radius-sm);
+  cursor: pointer;
+  transition: background var(--lt-duration-fast) var(--lt-ease-smooth-out);
+}
+
+.lt-issue[role="button"]:hover,
+.lt-issue[role="button"]:focus-visible {
+  background: var(--lt-neutral05);
+}
+
+.lt-issue[role="button"]:focus-visible {
+  outline: 2px solid var(--lt-selection);
+  outline-offset: -1px;
+}
+
 .lt-badge {
   padding: var(--lt-space-2) var(--lt-space-6);
   border-radius: var(--lt-radius-sm);
@@ -632,6 +655,88 @@ export const overlayCss = `
   color: var(--lt-secondary);
   font-size: var(--lt-font-size-label);
   line-height: var(--lt-line-height-label);
+}
+
+/* -------------------------------------------------------------- inspect */
+
+.lt-inspect-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lt-space-8);
+}
+
+.lt-inspect-heading {
+  margin: 0;
+  color: var(--lt-secondary);
+  font-size: var(--lt-font-size-caption);
+  line-height: var(--lt-line-height-caption);
+  text-transform: uppercase;
+}
+
+.lt-inspect-size {
+  margin: 0;
+  color: var(--lt-selection);
+  font-size: var(--lt-font-size-body-sm);
+  line-height: var(--lt-line-height-body-sm);
+}
+
+.lt-inspect-sample {
+  margin: 0;
+  color: var(--lt-secondary);
+  font-size: var(--lt-font-size-label);
+  line-height: var(--lt-line-height-label);
+  overflow-wrap: anywhere;
+}
+
+.lt-inspect-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lt-space-6);
+}
+
+.lt-inspect-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--lt-space-8);
+}
+
+.lt-inspect-label {
+  flex: 0 0 96px;
+  color: var(--lt-secondary);
+}
+
+.lt-inspect-value {
+  flex: 1;
+  color: var(--lt-text);
+  overflow-wrap: anywhere;
+}
+
+.lt-inspect-token {
+  flex: 0 0 auto;
+  color: var(--lt-selection);
+  font-size: var(--lt-font-size-caption);
+}
+
+/*
+ * The one row this panel exists for: a value hardcoded even though a token
+ * already holds it. A \`via\` token above reads as confirmation and stays
+ * quiet; this is the opposite — the token exists and the CSS ignored it —
+ * so it gets the same red the audits use for a real problem, not a footnote.
+ */
+.lt-inspect-token[data-state="unused"] {
+  padding: var(--lt-space-2) var(--lt-space-6);
+  border-radius: var(--lt-radius-sm);
+  background: #e5484d;
+  color: #fff;
+  font-weight: 600;
+}
+
+.lt-inspect-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-sm);
 }
 
 /* ------------------------------------------------------------- disabled */

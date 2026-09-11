@@ -11,6 +11,33 @@ const MAX_IN_FLIGHT = 6;
 export type ResolveOne = (element: Element) => Promise<ResolvedContext | null>;
 
 /**
+ * Runs `task` over every item, at most `MAX_IN_FLIGHT` at once, answers in input
+ * order.
+ *
+ * Exported rather than kept private to `resolveFindings`, because the guide
+ * report needs the same cap for the same reason — it resolves one source
+ * location per element near the line — and a second worker pool with a cap of
+ * its own would be a second answer to a question the browser already settled.
+ */
+export const mapInFlight = async <T, R>(
+	items: T[],
+	task: (item: T) => Promise<R>,
+): Promise<R[]> => {
+	const results = new Array<R>(items.length);
+	let cursor = 0;
+
+	const worker = async (): Promise<void> => {
+		while (cursor < items.length) {
+			const index = cursor++;
+			results[index] = await task(items[index]);
+		}
+	};
+
+	await Promise.all(Array.from({ length: Math.min(MAX_IN_FLIGHT, items.length) }, worker));
+	return results;
+};
+
+/**
  * Resolves a batch of findings, at most `MAX_IN_FLIGHT` at a time.
  *
  * Copying fifty accessibility issues would otherwise open fifty source map
@@ -23,23 +50,15 @@ export const resolveFindings = async (
 	onResolved: (id: string, context: ResolvedContext | null) => void,
 ): Promise<void> => {
 	const pending = findings.filter((finding) => finding.context === null && finding.element);
-	let cursor = 0;
 
-	const worker = async (): Promise<void> => {
-		while (cursor < pending.length) {
-			const finding = pending[cursor++];
-			if (!finding?.element) continue;
-			try {
-				onResolved(finding.id, await resolveOne(finding.element));
-			} catch {
-				// A finding that cannot be resolved still has its preview. Losing the
-				// source is a degradation, not a reason to abandon the batch.
-				onResolved(finding.id, null);
-			}
+	await mapInFlight(pending, async (finding) => {
+		if (!finding.element) return;
+		try {
+			onResolved(finding.id, await resolveOne(finding.element));
+		} catch {
+			// A finding that cannot be resolved still has its preview. Losing the
+			// source is a degradation, not a reason to abandon the batch.
+			onResolved(finding.id, null);
 		}
-	};
-
-	await Promise.all(
-		Array.from({ length: Math.min(MAX_IN_FLIGHT, pending.length) }, worker),
-	);
+	});
 };

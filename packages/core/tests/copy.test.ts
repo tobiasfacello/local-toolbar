@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { copyContexts } from '../src/actions/copy.js';
+import { copyContexts, copyGuide } from '../src/actions/copy.js';
 import type { ResolvedContext } from '../src/engine/types.js';
 
 const context: ResolvedContext = {
@@ -53,10 +53,44 @@ describe('copyContexts', () => {
 		expect(await copyContexts([context])).toBe('manual');
 	});
 
-	it('returns manual for an empty selection without touching the clipboard', async () => {
+	it('reports empty, not manual, for an empty selection', async () => {
+		// The two used to be one outcome, so a caller could not tell "the clipboard
+		// refused" from "there was nothing to copy" — and said nothing for either.
 		const writeText = vi.fn();
 		vi.stubGlobal('navigator', { clipboard: { writeText } });
-		expect(await copyContexts([])).toBe('manual');
+		expect(await copyContexts([])).toBe('empty');
+		expect(writeText).not.toHaveBeenCalled();
+	});
+});
+
+describe('copyGuide', () => {
+	const guide = { id: 'a', orientation: 'vertical' as const, position: 240 };
+	const along = [
+		{
+			location: {
+				preview: '<button class="cta">',
+				componentName: 'Hero',
+				source: { fileName: 'src/Hero.tsx', lineNumber: 42 },
+				listItemKey: null,
+			},
+			offBy: 4,
+		},
+	];
+
+	it('copies formatGuide\'s own text through the clipboard', async () => {
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		vi.stubGlobal('navigator', { clipboard: { writeText } });
+		expect(await copyGuide(guide, along)).toBe('clipboard');
+		expect(writeText).toHaveBeenCalledWith(expect.stringContaining('guide vertical @ 240px'));
+		expect(writeText).toHaveBeenCalledWith(expect.stringContaining('está a 4px'));
+	});
+
+	it('reports empty for a guide with nothing near it, so the caller can say so', async () => {
+		// Found at x=400 on the playground: the copy returned `manual`, the caller
+		// discarded it, and the user pressed copy to no effect and no message.
+		const writeText = vi.fn();
+		vi.stubGlobal('navigator', { clipboard: { writeText } });
+		expect(await copyGuide(guide, [])).toBe('empty');
 		expect(writeText).not.toHaveBeenCalled();
 	});
 });

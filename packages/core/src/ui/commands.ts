@@ -1,9 +1,10 @@
 import type { IconName } from './icons.js';
 
-export type CommandSection = 'inspección' | 'colaboración' | 'diagnóstico' | 'toolbar';
+export type CommandSection = 'inspección' | 'medición' | 'colaboración' | 'diagnóstico' | 'toolbar';
 
 export const SECTIONS: readonly CommandSection[] = [
 	'inspección',
+	'medición',
 	'colaboración',
 	'diagnóstico',
 	'toolbar',
@@ -38,6 +39,21 @@ export interface CommandDeps {
 	toggleInspector: () => void;
 	inspectorActive: () => boolean;
 	toggleFreeze: () => void;
+	/** What `T` runs: opens the box-model/typography/color panel for whatever is hovered, or closes it on a second press. */
+	toggleInspectPanel: () => void;
+	toggleMeasure: () => void;
+	measuring: () => boolean;
+	toggleRulers: () => void;
+	toggleXray: () => void;
+	toggleGuiding: () => void;
+	copyGuide: () => void;
+	clearGuides: () => void;
+	/** The number of guides currently selected — gates both `copyGuide` and `clearGuides`. */
+	selectedGuideCount: () => number;
+	pickColor: () => void;
+	/** Whether this browser has an `EyeDropper` to open — Firefox and Safari do not. */
+	colorPickerAvailable: () => boolean;
+	toggleCaptureRegion: () => void;
 	toggleComments: () => void;
 	openCommentCount: () => number;
 	runAudit: () => void;
@@ -133,6 +149,19 @@ export const createCommands = (deps: CommandDeps): Command[] => [
 		run: deps.toggleFreeze,
 	},
 	{
+		id: 'inspect-panel',
+		title: 'Panel de inspección',
+		aliases: ['tamaño', 'tipografía', 'color', 'contraste', 'box model'],
+		section: 'inspección',
+		icon: 'ruler',
+		shortcut: 'T',
+		quick: false,
+		// Same reasoning as freeze: nothing to inspect until the inspector is on.
+		enabled: deps.inspectorActive,
+		disabledReason: 'Necesita el inspector encendido',
+		run: deps.toggleInspectPanel,
+	},
+	{
 		id: 'open-editor',
 		title: 'Abrir en el editor',
 		aliases: ['código', 'archivo', 'source'],
@@ -168,6 +197,119 @@ export const createCommands = (deps: CommandDeps): Command[] => [
 		run: deps.clearSelection,
 	},
 	{
+		id: 'measure',
+		title: 'Medir',
+		aliases: ['medición', 'distancia', 'box model', 'gap', 'regla'],
+		section: 'medición',
+		icon: 'ruler',
+		shortcut: 'M',
+		quick: true,
+		// Same reasoning as freeze: without a hovered element there is nothing to
+		// draw the box model over, and hover only tracks while the inspector is on.
+		enabled: deps.inspectorActive,
+		disabledReason: 'Necesita el inspector encendido',
+		run: deps.toggleMeasure,
+	},
+	{
+		id: 'rulers',
+		title: 'Reglas',
+		aliases: ['regla', 'pixels', 'grid', 'medidas'],
+		section: 'medición',
+		icon: 'ruler',
+		shortcut: 'R',
+		quick: false,
+		// Same reasoning as freeze and measure: nothing worth drawing until the
+		// inspector is on.
+		enabled: deps.inspectorActive,
+		disabledReason: 'Necesita el inspector encendido',
+		run: deps.toggleRulers,
+	},
+	{
+		id: 'xray',
+		title: 'X-ray',
+		aliases: ['rayos x', 'estructura', 'outline', 'dom'],
+		section: 'medición',
+		icon: 'layers',
+		shortcut: 'X',
+		quick: false,
+		enabled: deps.inspectorActive,
+		disabledReason: 'Necesita el inspector encendido',
+		run: deps.toggleXray,
+	},
+	{
+		id: 'guides',
+		title: 'Guías',
+		aliases: ['guía', 'alinear', 'alineación', 'snap', 'línea guía'],
+		section: 'medición',
+		icon: 'pencil',
+		shortcut: 'G',
+		quick: false,
+		// Same reasoning as freeze, measure, rulers and x-ray: nothing worth
+		// placing until the inspector is on.
+		enabled: deps.inspectorActive,
+		disabledReason: 'Necesita el inspector encendido',
+		run: deps.toggleGuiding,
+	},
+	{
+		id: 'copy-guide',
+		title: 'Copiar la guía',
+		aliases: ['reporte', 'offset', 'agente', 'alineación'],
+		section: 'medición',
+		icon: 'copy',
+		quick: false,
+		enabled: () => deps.selectedGuideCount() > 0,
+		disabledReason: 'Necesita una guía seleccionada',
+		run: deps.copyGuide,
+	},
+	{
+		id: 'clear-guides',
+		title: 'Limpiar las guías',
+		// Parallels 'clear-selection': Backspace already does this from the
+		// keyboard, but had no palette-discoverable equivalent of its own.
+		aliases: ['borrar', 'quitar', 'deseleccionar'],
+		section: 'medición',
+		icon: 'trash',
+		quick: false,
+		badge: () => countOrNull(deps.selectedGuideCount()),
+		enabled: () => deps.selectedGuideCount() > 0,
+		disabledReason: 'No hay guías seleccionadas',
+		run: deps.clearGuides,
+	},
+	{
+		id: 'pick-color',
+		title: 'Selector de color',
+		aliases: ['color', 'eyedropper', 'cuentagotas', 'hex', 'muestra', 'paleta'],
+		section: 'medición',
+		icon: 'pipette',
+		shortcut: 'P',
+		quick: false,
+		// Purely a browser-capability gate, not `inspectorActive` like its
+		// siblings above — even though the `P` key itself now sits below the
+		// inspector gate in `bootstrap.ts`. The two are not the same hazard: a
+		// bare letter can fire on a page nobody was inspecting, while a palette
+		// row is a deliberate invocation, and a pick with no hover still copies
+		// its hex (it only loses the contrast line the hovered background adds).
+		// 'a11y' below draws the same distinction — `A` needs the inspector, its
+		// row does not.
+		enabled: deps.colorPickerAvailable,
+		disabledReason: 'No disponible en este navegador',
+		run: deps.pickColor,
+	},
+	{
+		id: 'capture-region',
+		title: 'Capturar una región',
+		aliases: ['screenshot', 'captura', 'imagen', 'recorte'],
+		section: 'medición',
+		icon: 'scan',
+		shortcut: 'S',
+		quick: false,
+		// Same reasoning as measure/rulers/x-ray/guides: arms the next drag,
+		// which only means anything with the inspector on.
+		enabled: deps.inspectorActive,
+		disabledReason: 'Necesita el inspector encendido',
+		run: deps.toggleCaptureRegion,
+	},
+	{
 		id: 'comment',
 		title: 'Comentar',
 		aliases: ['comentario', 'nota', 'feedback'],
@@ -181,8 +323,18 @@ export const createCommands = (deps: CommandDeps): Command[] => [
 	},
 	{
 		id: 'a11y',
-		title: 'Audit de accesibilidad',
-		aliases: ['a11y', 'accesibilidad', 'axe', 'wcag'],
+		title: 'Audit',
+		aliases: [
+			'a11y',
+			'accesibilidad',
+			'axe',
+			'wcag',
+			'layout',
+			'espaciado',
+			'alineación',
+			'tipografía',
+			'escala',
+		],
 		section: 'diagnóstico',
 		icon: 'accessibility',
 		shortcut: 'A',

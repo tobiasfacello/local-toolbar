@@ -127,6 +127,28 @@ describe('formatFinding', () => {
 		expect(line).not.toContain('null');
 	});
 
+	it('carries the detail, which is the half that says what to do about it', async () => {
+		// Pinned against apps/bridge/tests/bridge.test.ts's own `formatFinding`
+		// tests, byte for byte, the same way the location line already is.
+		const { formatFinding } = await import('../src/engine/format.js');
+		expect(
+			formatFinding({ ...base, detail: 'Images must have alternate text (WCAG 2.1 AA)' }),
+		).toBe(
+			'[<img class="hero"> — no React source available]\n' +
+				'  a11y critical — image-alt: Images must have alternate text\n' +
+				'  detail — Images must have alternate text (WCAG 2.1 AA)',
+		);
+	});
+
+	it('indents a detail that runs to a second line, like a comment body', async () => {
+		// axe's own detail carries a newline before its guideline link, and an
+		// unindented second line reads as the start of the next finding.
+		const { formatFinding } = await import('../src/engine/format.js');
+		expect(
+			formatFinding({ ...base, detail: 'Ensure buttons have discernible text\nhttps://dequeuniversity.com/x' }),
+		).toContain('  detail — Ensure buttons have discernible text\n  https://dequeuniversity.com/x');
+	});
+
 	it('emits one block per finding', async () => {
 		const { formatFindings } = await import('../src/engine/format.js');
 		expect(formatFindings([base, { ...base, id: 'b' }]).split('\n')).toHaveLength(4);
@@ -226,5 +248,212 @@ describe('a comment carrying attachments', () => {
 	it('says nothing at all when there are none', async () => {
 		const { formatComment } = await import('../src/engine/format.js');
 		expect(formatComment({ ...withImages, attachments: [] })).not.toContain('attachments');
+	});
+});
+
+import { formatMeasurement } from '../src/engine/format.js';
+
+describe('formatMeasurement', () => {
+	const location = {
+		preview: '<button class="cta">',
+		componentName: 'Hero',
+		source: { fileName: 'src/Hero.tsx', lineNumber: 42, columnNumber: 6 },
+		listItemKey: null,
+	};
+
+	const box = {
+		margin: { left: 0, top: 0, width: 148, height: 72 },
+		border: { left: 0, top: 16, width: 148, height: 40 },
+		padding: { left: 0, top: 16, width: 148, height: 40 },
+		content: { left: 24, top: 28, width: 100, height: 16 },
+		edges: {
+			margin: { top: 16, right: 0, bottom: 16, left: 0 },
+			border: { top: 0, right: 0, bottom: 0, left: 0 },
+			padding: { top: 12, right: 24, bottom: 12, left: 24 },
+		},
+	};
+
+	it('leads with the same location line as every other output', () => {
+		const text = formatMeasurement({ location, box, typography: null, color: null, relation: null });
+
+		expect(text.split('\n')[0]).toBe('[<button class="cta"> in Hero (at src/Hero.tsx:42:6)]');
+	});
+
+	it('reports the size and the edges that have a value', () => {
+		const text = formatMeasurement({ location, box, typography: null, color: null, relation: null });
+
+		expect(text).toContain('box — 148×40, padding 12px 24px, margin-top 16px, margin-bottom 16px');
+	});
+
+	it('flags a negative margin as overlap, not reserved space', () => {
+		// The box model reports the true signed value (Task 23, Part 2) — the
+		// text output is where "this is negative" has to actually be said,
+		// since the drawn band alone cannot tell reserved space from overlap.
+		const overlapping = {
+			...box,
+			edges: { ...box.edges, margin: { top: -20, right: 0, bottom: 0, left: 0 } },
+		};
+
+		const text = formatMeasurement({
+			location,
+			box: overlapping,
+			typography: null,
+			color: null,
+			relation: null,
+		});
+
+		expect(text).toContain('margin-top -20px (se superpone)');
+	});
+
+	it('does not flag a positive margin as overlap', () => {
+		const text = formatMeasurement({ location, box, typography: null, color: null, relation: null });
+
+		expect(text).not.toContain('se superpone');
+	});
+
+	it('names the token behind a typographic value', () => {
+		const typography = {
+			fontFamily: { value: 'Inter', via: null, matches: null },
+			fontSize: { value: '16px', via: '--text-base', matches: null },
+			fontWeight: { value: '600', via: null, matches: null },
+			lineHeight: { value: '24px', via: null, matches: null },
+			letterSpacing: { value: 'normal', via: null, matches: null },
+			sample: 'Empezar',
+		};
+
+		const text = formatMeasurement({ location, box, typography, color: null, relation: null });
+
+		expect(text).toContain('type — Inter 16px/24px 600 (var(--text-base))');
+	});
+
+	it('flags a hardcoded value that a token already covers', () => {
+		const typography = {
+			fontFamily: { value: 'Inter', via: null, matches: null },
+			fontSize: { value: '18px', via: null, matches: '--text-lg' },
+			fontWeight: { value: '400', via: null, matches: null },
+			lineHeight: { value: 'normal', via: null, matches: null },
+			letterSpacing: { value: 'normal', via: null, matches: null },
+			sample: 'Hola',
+		};
+
+		const text = formatMeasurement({ location, box, typography, color: null, relation: null });
+
+		expect(text).toContain('18px está hardcodeado; existe var(--text-lg)');
+	});
+
+	it('reports colour with its contrast ratio', () => {
+		const color = { foreground: '#000000', background: '#ffffff', contrast: 21, unresolved: null };
+
+		const text = formatMeasurement({ location, box, typography: null, color, relation: null });
+
+		expect(text).toContain('color — #000000 sobre #ffffff (21:1)');
+	});
+
+	it('says a contrast is missing and why, instead of printing a ratio it does not have', () => {
+		// The gradient hero: the foreground is known, the background is not, and a
+		// `(1:1)` here is what sent an agent to fix a failure that does not exist.
+		const color = {
+			foreground: '#ffffff',
+			background: null,
+			contrast: null,
+			unresolved: 'el fondo es una imagen o un degradado',
+		};
+
+		const text = formatMeasurement({ location, box, typography: null, color, relation: null });
+
+		expect(text).toContain('color — sin contraste: el fondo es una imagen o un degradado');
+		expect(text).toContain('texto #ffffff');
+		expect(text).not.toMatch(/\(\d+(\.\d+)?:1\)/);
+	});
+});
+
+import { formatGuide } from '../src/engine/format.js';
+
+describe('formatGuide', () => {
+	const hero = {
+		preview: '<h1>',
+		componentName: 'Hero',
+		source: { fileName: 'src/Hero.tsx', lineNumber: 12 },
+		listItemKey: null,
+	};
+	const cta = {
+		preview: '<button class="cta">',
+		componentName: 'Hero',
+		source: { fileName: 'src/Hero.tsx', lineNumber: 42 },
+		listItemKey: null,
+	};
+
+	it('names the elements that miss the guide, not the ones that meet it', () => {
+		const text = formatGuide(
+			{ id: 'a', orientation: 'vertical', position: 240 },
+			[
+				{ location: hero, offBy: 0 },
+				{ location: cta, offBy: 4 },
+			],
+		);
+
+		expect(text).toContain('guide vertical @ 240px');
+		expect(text).toContain('1 elemento alinea');
+		expect(text).toContain('<button class="cta"> in Hero (at src/Hero.tsx:42) está a 4px');
+	});
+
+	it('says so plainly when everything aligns', () => {
+		const text = formatGuide({ id: 'a', orientation: 'vertical', position: 240 }, [
+			{ location: hero, offBy: 0 },
+		]);
+
+		expect(text).toContain('1 elemento alinea');
+		expect(text).not.toContain('está a');
+	});
+
+	// The brief's own two tests both happen to align exactly one element, so a
+	// formatGuide that always prints "1 elemento alinea" regardless of `along`
+	// would pass both. This pins the count itself: 2 aligned, not 1 or 3, and a
+	// plural "elementos alinean" rather than a hardcoded singular.
+	it('counts every aligned element, not just whether there was one', () => {
+		const text = formatGuide({ id: 'a', orientation: 'horizontal', position: 80 }, [
+			{ location: hero, offBy: 0 },
+			{ location: cta, offBy: 0 },
+			{ location: { ...cta, source: { fileName: 'src/Hero.tsx', lineNumber: 50 } }, offBy: 6 },
+		]);
+
+		expect(text).toContain('guide horizontal @ 80px');
+		expect(text).toContain('2 elementos alinean');
+		expect(text).not.toContain('1 elemento');
+	});
+
+	it('lists every element that misses, each on its own line', () => {
+		const text = formatGuide({ id: 'a', orientation: 'vertical', position: 240 }, [
+			{ location: cta, offBy: 4 },
+			{ location: { ...hero, source: { fileName: 'src/Hero.tsx', lineNumber: 8 } }, offBy: 12 },
+		]);
+
+		expect(text).toContain('<button class="cta"> in Hero (at src/Hero.tsx:42) está a 4px');
+		expect(text).toContain('<h1> in Hero (at src/Hero.tsx:8) está a 12px');
+	});
+
+	it('names which side of the line the element is on, not only how far', () => {
+		// `guideOffset` signs its answer; a report that dropped the sign told an
+		// agent to move something 4px without saying towards what, which is half an
+		// instruction. The distance itself stays unsigned in the text — the word
+		// carries the direction.
+		const vertical = formatGuide({ id: 'a', orientation: 'vertical', position: 240 }, [
+			{ location: cta, offBy: -4 },
+			{ location: hero, offBy: 12 },
+		]);
+
+		expect(vertical).toContain('está a 4px a la izquierda]');
+		expect(vertical).toContain('está a 12px a la derecha]');
+		expect(vertical).not.toContain('-4px');
+
+		// The words follow the guide's own axis, so a horizontal guide reads as
+		// above/below rather than left/right.
+		const horizontal = formatGuide({ id: 'a', orientation: 'horizontal', position: 80 }, [
+			{ location: cta, offBy: -6 },
+			{ location: hero, offBy: 6 },
+		]);
+
+		expect(horizontal).toContain('está a 6px arriba]');
+		expect(horizontal).toContain('está a 6px abajo]');
 	});
 });
