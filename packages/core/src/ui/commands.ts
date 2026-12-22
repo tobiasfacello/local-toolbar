@@ -39,6 +39,7 @@ export interface CommandDeps {
 	inspectorActive: () => boolean;
 	toggleFreeze: () => void;
 	toggleComments: () => void;
+	toggleTweaks: () => void;
 	openCommentCount: () => number;
 	runAudit: () => void;
 	findingCount: () => number;
@@ -178,6 +179,17 @@ export const createCommands = (deps: CommandDeps): Command[] => [
 		badge: () => countOrNull(deps.openCommentCount()),
 		enabled: () => true,
 		run: deps.toggleComments,
+	},
+	{
+		id: 'tweak',
+		title: 'Ajustar',
+		aliases: ['editor', 'estilos', 'tweak', 'espaciado', 'color', 'antiwebslop'],
+		section: 'colaboración',
+		icon: 'sliders',
+		shortcut: 'E',
+		quick: true,
+		enabled: () => true,
+		run: deps.toggleTweaks,
 	},
 	{
 		id: 'a11y',

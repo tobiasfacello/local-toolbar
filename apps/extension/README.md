@@ -62,4 +62,6 @@ DOM hasta `DOMContentLoaded`.
 | `Shift` + click | Agregar o quitar de la multi-selección |
 | Click | Abrir en el editor |
 | `F` | Alternar freeze |
+| `C` | Comentar un elemento |
+| `E` | Ajustar un elemento |
 | `Escape` | Desactivar |

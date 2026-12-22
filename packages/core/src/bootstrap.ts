@@ -1,7 +1,7 @@
 import { buildTokensCss } from '@local-toolbar/tokens';
 import type { Fiber } from 'bippy';
 import { getOwnerStack, getSource } from 'bippy/source';
-import { createEffect, createRoot, createSignal } from 'solid-js';
+import { createEffect, createRoot, createSignal, untrack } from 'solid-js';
 import { copyContexts, copyFindings } from './actions/copy.js';
 import { createEventFreeze } from './actions/freeze.js';
 import { openInEditor } from './actions/open-file.js';
@@ -35,6 +35,7 @@ import {
 import { guard } from './guard.js';
 import { createSettings } from './settings.js';
 import { createStore } from './store.js';
+import type { Trial } from './tweak/trial.js';
 import { activeMode, type ActiveMode } from './ui/active-mode.js';
 import { createCommands } from './ui/commands.js';
 import { createCommentsView } from './ui/comments-view.js';
@@ -262,7 +263,11 @@ const mountUi = (options: MountOptions): (() => void) => {
 	 * page in a different state than the one being commented on. When no channel
 	 * can produce one it stays null, and the `file:line` carries the comment.
 	 */
-	const submitComment = async (body: string, attachments: Attachment[]): Promise<void> => {
+	const submitComment = async (
+		body: string,
+		attachments: Attachment[],
+		trial: Trial | null,
+	): Promise<void> => {
 		const draft = session.draft();
 		if (!draft) return;
 		const screenshot = await captureElement(documentRect(draft.element));
@@ -276,10 +281,40 @@ const mountUi = (options: MountOptions): (() => void) => {
 			now: Date.now(),
 			id: crypto.randomUUID(),
 		});
-		comments.add(comment, draft.element);
+		if (trial) trials.set(comment.id, trial);
+		// Identified by what the source says, not by what is being tried on it.
+		comments.add({ ...comment, ...trial?.before }, draft.element);
 		// Straight back to pointing: leaving a run of comments in one pass is the
 		// normal case, and forcing a re-press of C between each would fight it.
 		session.point();
+	};
+
+	/**
+	 * Changes sent and still on the page, by the comment that asks for them.
+	 *
+	 * They stay until that comment is resolved or deleted: that is when the code is
+	 * meant to show the same thing, and leaving ours on top would hide whether it does.
+	 */
+	const trials = new Map<string, Trial>();
+
+	/**
+	 * Same element, new bounds. The highlight only redraws when told to.
+	 *
+	 * Untracked because effects end up here, and none of them is about the hover.
+	 */
+	const redraw = (): void => {
+		const element = untrack(store.hovered);
+		store.setHovered(null);
+		store.setHovered(element);
+	};
+
+	const dropTrials = (done: (id: string) => boolean): void => {
+		for (const [id, trial] of trials) {
+			if (!done(id)) continue;
+			trial.dispose();
+			trials.delete(id);
+			redraw();
+		}
 	};
 
 	const copyCommentLink = (id: string): void => {
@@ -321,6 +356,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 
 	const disableFor = (scope: 'session' | 'origin'): void => {
 		standDown();
+		dropTrials(() => true);
 		if (scope === 'session') settings.disableForSession();
 		else settings.disableForOrigin();
 		announce(
@@ -385,9 +421,10 @@ const mountUi = (options: MountOptions): (() => void) => {
 			if (next) freeze.engage();
 			else freeze.release();
 		},
-		toggleComments: (): void => {
+		toggleComments: (tweak = false): void => {
 			if (session.mode() === 'off') {
 				if (settings.hidden()) settings.setHidden(false);
+				session.setTweaking(tweak);
 				session.point();
 			} else {
 				session.off();
@@ -406,7 +443,8 @@ const mountUi = (options: MountOptions): (() => void) => {
 		toggleInspector: actions.toggleInspector,
 		inspectorActive: store.active,
 		toggleFreeze: actions.toggleFreeze,
-		toggleComments: actions.toggleComments,
+		toggleComments: () => actions.toggleComments(),
+		toggleTweaks: () => actions.toggleComments(true),
 		openCommentCount: () => comments.visible().length,
 		runAudit: () => void runAudit(),
 		// countFor('a11y'), not findings().length: the palette badge and the
@@ -437,6 +475,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 	const mode = (): ActiveMode =>
 		activeMode({
 			commentMode: session.mode(),
+			tweaking: session.tweaking(),
 			panel: panel(),
 			frozen: store.frozen(),
 			selectionCount: store.selection().length,
@@ -456,6 +495,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 		if (!settings.available()) return;
 		switch (mode()) {
 			case 'commenting':
+			case 'tweaking':
 				actions.toggleComments();
 				return;
 			case 'freeze':
@@ -556,14 +596,17 @@ const mountUi = (options: MountOptions): (() => void) => {
 		}
 
 		if (
-			(event.key === 'c' || event.key === 'C') &&
+			(event.key === 'c' || event.key === 'C' || event.key === 'e' || event.key === 'E') &&
 			!event.metaKey &&
 			!event.ctrlKey &&
 			!event.altKey &&
 			!typing(event)
 		) {
 			event.preventDefault();
-			actions.toggleComments();
+			// The controls include buttons, so focus can be outside a field with
+			// changes pending. Escape discards them; a stray letter must not.
+			if (tweaked()) return;
+			actions.toggleComments(event.key.toLowerCase() === 'e');
 			return;
 		}
 
@@ -665,7 +708,8 @@ const mountUi = (options: MountOptions): (() => void) => {
 		if (session.capturing()) {
 			event.preventDefault();
 			event.stopPropagation();
-			session.escape();
+			// Only Escape throws away changes: a slip beside a slider is too easy.
+			if (!tweaked()) session.escape();
 			return;
 		}
 
@@ -686,6 +730,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 	document.addEventListener('click', onClick, { capture: true });
 
 	let disposeView = () => {};
+	let tweaked = (): boolean => false;
 	createRoot((dispose) => {
 		createOverlayView(store, shadow, {
 			onCopy: () => void copyContexts(store.selection()),
@@ -733,8 +778,9 @@ const mountUi = (options: MountOptions): (() => void) => {
 			if (settings.hidden() || !settings.available()) host.setAttribute('data-lt-hidden', '');
 			else host.removeAttribute('data-lt-hidden');
 		});
-		createCommentsView(comments, session, shadow, {
-			onSubmit: (body, attachments) => void submitComment(body, attachments),
+		const commentsView = createCommentsView(comments, session, shadow, {
+			onSubmit: (body, attachments, trial) => void submitComment(body, attachments, trial),
+			onTweak: redraw,
 			onSaveEdit: (id, body, attachments) =>
 				comments.edit(id, body, Date.now(), attachments),
 			onResolve: (id) => {
@@ -747,6 +793,11 @@ const mountUi = (options: MountOptions): (() => void) => {
 				session.point();
 			},
 		});
+		tweaked = commentsView.tweaked;
+		createEffect(() => {
+			comments.comments();
+			dropTrials((id) => comments.byId(id)?.status !== 'open');
+		});
 		createEffect(() => setCommenting(session.mode() !== 'off'));
 		disposeView = dispose;
 	});
@@ -755,7 +806,12 @@ const mountUi = (options: MountOptions): (() => void) => {
 	// The overlay mounts before React renders, so the load-time anchoring pass
 	// necessarily runs against an empty tree. This is what actually places the
 	// pins — and keeps placing them across client-side navigations.
-	const anchorWatcher = watchAnchors(() => comments.reanchor());
+	const anchorWatcher = watchAnchors(() =>
+		comments.reanchor(
+			undefined,
+			new Map([...trials].map(([id, trial]) => [id, trial.element])),
+		),
+	);
 
 	return () => {
 		window.clearTimeout(toastTimer);
@@ -768,6 +824,7 @@ const mountUi = (options: MountOptions): (() => void) => {
 		freeze.release();
 		setCommenting(false);
 		disposeView();
+		dropTrials(() => true);
 		cursorSheet.remove();
 		host.remove();
 	};

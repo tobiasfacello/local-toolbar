@@ -13,6 +13,8 @@ const truncate = (value: string, limit: number): string =>
 export const previewElement = (element: Element): string => {
 	const tag = element.tagName.toLowerCase();
 	const attributes = [...element.attributes]
+		// Ours, not the source's: an agent grepping for this markup must find it.
+		.filter((attribute) => !attribute.name.startsWith('data-local-toolbar'))
 		.slice(0, MAX_ATTRIBUTES)
 		.map((attribute) => `${attribute.name}="${attribute.value}"`)
 		.join(' ');

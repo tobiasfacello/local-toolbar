@@ -13,6 +13,7 @@ const stubDeps = (overrides: Partial<CommandDeps> = {}): CommandDeps => ({
 	inspectorActive: () => false,
 	toggleFreeze: vi.fn(),
 	toggleComments: vi.fn(),
+	toggleTweaks: vi.fn(),
 	openCommentCount: () => 0,
 	runAudit: vi.fn(),
 	findingCount: () => 0,

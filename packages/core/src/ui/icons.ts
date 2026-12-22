@@ -3,7 +3,7 @@
  *
  * Inlined rather than imported because the overlay ships as a single IIFE with
  * a hard size budget, and pulling the icon package in would cost more than the
- * eighteen glyphs used here. The `d` strings are verbatim from lucide so they stay
+ * glyphs used here. The `d` strings are verbatim from lucide so they stay
  * recognisable against the upstream set.
  */
 const PATHS = {
@@ -31,6 +31,10 @@ const PATHS = {
 	editor:
 		'<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
 	hide: '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>',
+	sliders:
+		'<path d="M21 4h-7"/><path d="M10 4H3"/><path d="M21 12h-9"/><path d="M8 12H3"/><path d="M21 20h-5"/><path d="M12 20H3"/><path d="M14 2v4"/><path d="M8 10v4"/><path d="M16 18v4"/>',
+	up: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+	down: '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
 	power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
 } as const;
 

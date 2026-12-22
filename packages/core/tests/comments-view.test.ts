@@ -40,6 +40,7 @@ const mount = (seed: Comment[] = []) => {
 	const session = createCommentSession();
 	const handlers = {
 		onSubmit: vi.fn(),
+		onTweak: vi.fn(),
 		onSaveEdit: vi.fn(),
 		onResolve: vi.fn(),
 		onCopyLink: vi.fn(),
@@ -151,7 +152,7 @@ describe('sending and editing', () => {
 		const input = shadow.querySelector('.lt-input') as HTMLTextAreaElement;
 		input.value = 'arreglá esto';
 		(shadow.querySelector('.lt-button[data-variant="primary"]') as HTMLButtonElement).click();
-		expect(handlers.onSubmit).toHaveBeenCalledWith('arreglá esto', []);
+		expect(handlers.onSubmit).toHaveBeenCalledWith('arreglá esto', [], null);
 	});
 
 	it('shows a stored comment’s images without a way to remove them', async () => {
@@ -201,5 +202,35 @@ describe('sending and editing', () => {
 		dispose();
 		document.dispatchEvent(drag('dragover', ['Files']));
 		expect(composer.dataset.dropping).toBeUndefined();
+	});
+});
+
+describe('style controls', () => {
+	it('says the element changed back when a draft with changes is cancelled', () => {
+		// The highlight is drawn from the element's bounds, so without this it stays
+		// around the size that was being tried.
+		const { shadow, session, handlers } = mount();
+		const target = document.createElement('div');
+		document.body.append(target);
+		session.setTweaking(true);
+		session.compose(target);
+		const input = shadow.querySelector('[title="padding-top"]') as HTMLInputElement;
+		input.value = '16';
+		input.dispatchEvent(new Event('input'));
+		expect(handlers.onTweak).toHaveBeenCalledTimes(1);
+		session.escape();
+		expect(handlers.onTweak).toHaveBeenCalledTimes(2);
+	});
+
+	it('opens from a plain comment without losing the note', () => {
+		const { shadow, session } = mount();
+		session.compose(document.body.appendChild(document.createElement('div')));
+		const controls = shadow.querySelector('.lt-tweaks') as HTMLElement;
+		const note = shadow.querySelector('.lt-input') as HTMLTextAreaElement;
+		note.value = 'una nota';
+		expect(controls.hidden).toBe(true);
+		(shadow.querySelector('[aria-label="Ajustar estilos"]') as HTMLButtonElement).click();
+		expect(controls.hidden).toBe(false);
+		expect(note.value).toBe('una nota');
 	});
 });

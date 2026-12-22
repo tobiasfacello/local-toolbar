@@ -329,6 +329,9 @@ actions/         efectos — reciben datos ya resueltos
   open-file.ts   abrir en el editor
   freeze.ts      captura de eventos
 
+tweak/           cambios probados sobre un elemento
+  trial.ts       aplicarlos y volver atrás sin pisar lo que escribió la app
+
 ui/              chrome
   draw.ts        el doble halo
   overlay-view.ts canvas, label y toolbar
@@ -357,6 +360,18 @@ JSX no compraba nada que justificara ese riesgo.
 Lo que sí se conserva es la razón por la que se eligió Solid: `createEffect` se
 encarga de que el label siga al elemento, el canvas repinte y la toolbar aparezca
 y desaparezca, sin una sola línea de sincronización manual.
+
+### Cómo se prueba un cambio sin pisar el código
+
+Los estilos probados van en una hoja propia con `!important`, no en `style`. React
+es dueño de ese atributo: si el agente escribe el mismo valor que se probó,
+restaurar el inline anterior pondría el código viejo encima del nuevo. Sacar una
+regla no toca nada ajeno.
+
+Texto y orden no tienen esa salida, porque modifican nodos de la app. Un
+`MutationObserver` mira si la app los volvió a escribir; si lo hizo, ya son suyos
+y no se restauran. El texto se cambia sobre el nodo existente —nunca con
+`textContent`— para que React no pierda su referencia.
 
 ### Por qué canvas para el highlight y DOM para el chrome
 
@@ -473,6 +488,8 @@ el core lo dice en consola.
 | `Shift` + click | Agregar o quitar de la multi-selección |
 | Click | Abrir en el editor |
 | `F` | Alternar freeze |
+| `C` | Comentar un elemento |
+| `E` | Ajustar un elemento |
 | `Escape` | Desactivar |
 
 ---
@@ -482,10 +499,10 @@ el core lo dice en consola.
 Medido con esbuild sobre el bundle real (`pnpm --filter local-toolbar size`):
 
 ```
-bundle: 101.2 KB raw, 33.3 KB gzip (budget 40.0 KB)
+bundle: 110.9 KB raw, 36.6 KB gzip (budget 40.0 KB)
 ```
 
-**33.3 KB gzip**, contra un presupuesto de 40 KB derivado de medir Solid (4.5 KB)
+**36.6 KB gzip**, contra un presupuesto de 40 KB derivado de medir Solid (4.5 KB)
 y bippy (8.4 KB) por separado. El script falla el build si se pasa. Es un bundle
 exclusivo de desarrollo, pero el límite existe para que la extensión de browser
 —que lo inyecta en sitios ajenos— siga siendo viable.

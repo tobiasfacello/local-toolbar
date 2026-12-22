@@ -19,6 +19,8 @@ export const createCommentSession = () => {
 	const [draft, setDraft] = createSignal<Draft | null>(null);
 	const [openId, setOpenId] = createSignal<string | null>(null);
 	const [editing, setEditing] = createSignal(false);
+	/** Whether the composer shows the style controls. Lasts until the flow is left. */
+	const [tweaking, setTweaking] = createSignal(false);
 
 	const point = (): void => {
 		setDraft(null);
@@ -45,6 +47,7 @@ export const createCommentSession = () => {
 
 	const off = (): void => {
 		setMode('off');
+		setTweaking(false);
 		setDraft(null);
 		setOpenId(null);
 		setEditing(false);
@@ -89,6 +92,8 @@ export const createCommentSession = () => {
 		openId,
 		editing,
 		setEditing,
+		tweaking,
+		setTweaking,
 		point,
 		compose,
 		openThread,

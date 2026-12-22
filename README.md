@@ -44,6 +44,7 @@ command palette — lo mismo que <kbd>⌘K</kbd>.
 | `A` | Correr el audit de accesibilidad |
 | `⌘⇧C` | Copiar los hallazgos del audit |
 | `C` | Modo comentario |
+| `E` | Ajustar un elemento |
 | `O` | Inspeccionar Open Graph |
 | `⌘K` / `?` | Abrir el command palette |
 | `⌘.` | Esconder / mostrar la toolbar |
@@ -99,6 +100,38 @@ Entran hasta cuatro imágenes por comentario, hasta 2 MB en total. Lo que ya
 cabe pasa intacto, así que un GIF sigue animado; lo que se pasa de 1600 px se
 redimensiona y se recodifica a WebP. Una imagen que no entra se rechaza con un
 mensaje y nunca se lleva puesto el comentario.
+
+### Ajustar un elemento
+
+<kbd>E</kbd> y un click abren el mismo comentario con controles: tamaño, padding,
+margin, gap, radio, tipografía, colores, texto y orden entre hermanos. Cada
+cambio se ve en la página al instante. También se llega desde un comentario
+común, con el botón de ajustes al lado de *Send*.
+
+Al enviarlo viaja como un comentario más, con lo que había y lo que probaste:
+
+```txt
+[<li class="item">Third item</li> in ListItem (key="c") (at App.tsx:12:8)]
+  comment — Que respire más
+  
+  Ajustes probados en el navegador. Aplicalos en el código con los tokens del proyecto:
+  padding-top: 0px → 24px
+  text: "Third item" → "Third item ajustado"
+  order: 3/3 → 2/3
+```
+
+El toolbar nunca toca tu código: lo escribe el agente. Mientras tanto la prueba
+queda puesta, y sale sola cuando el comentario se resuelve o se borra — desde ahí,
+lo que ves es el código. <kbd>Esc</kbd> la descarta antes de enviar, y un reload
+también la saca (el comentario queda).
+
+El texto sólo se edita cuando el elemento tiene un único tramo de texto, sin
+etiquetas adentro.
+
+La idea viene del editor de [antiwebslop](https://antiwebslop.com); la
+implementación es propia y no usa su código.
+
+### Leerlos desde el agente
 
 Para que un agente los lea, levantá el puente y agregalo a tu `.mcp.json`:
 

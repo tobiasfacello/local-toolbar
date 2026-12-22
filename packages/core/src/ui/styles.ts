@@ -146,8 +146,14 @@ export const overlayCss = `
   display: flex;
   flex-direction: column;
   gap: var(--lt-space-8);
+  box-sizing: border-box;
   width: 300px;
+  max-height: calc(100vh - var(--lt-space-24));
   padding: var(--lt-space-12);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--lt-glass-border-start) transparent;
   border: 1px solid var(--lt-glass-border-start);
   border-radius: var(--lt-radius-md);
   background: var(--lt-overlay-solid);
@@ -195,6 +201,107 @@ export const overlayCss = `
   outline-offset: -1px;
 }
 
+.lt-tweaks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lt-space-6);
+}
+
+.lt-tweaks > .lt-button {
+  align-self: flex-end;
+  font-size: var(--lt-font-size-label);
+}
+
+.lt-tweak-row {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  gap: var(--lt-space-8);
+  align-items: center;
+}
+
+.lt-tweak-label {
+  color: var(--lt-primary);
+  font-size: var(--lt-font-size-label);
+}
+
+.lt-tweak-controls {
+  display: flex;
+  gap: var(--lt-space-4);
+}
+
+.lt-tweak-input {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  padding: var(--lt-space-4) var(--lt-space-6);
+  border: 1px solid var(--lt-glass-border-start);
+  border-radius: var(--lt-radius-sm);
+  background: var(--lt-glass-bg);
+  color: inherit;
+  font: inherit;
+  font-size: var(--lt-font-size-label);
+  resize: vertical;
+  /* Four of these share a row. The spinners would leave no room for the value,
+     and the arrow keys do the same thing. */
+  appearance: textfield;
+}
+
+.lt-tweak-input::-webkit-inner-spin-button {
+  display: none;
+}
+
+.lt-tweak-input::placeholder {
+  color: var(--lt-primary);
+  opacity: 0.6;
+}
+
+.lt-tweak-input:invalid {
+  border-color: #e5484d;
+}
+
+.lt-tweak-input:focus-visible,
+.lt-tweak-color input:focus-visible {
+  outline: 2px solid var(--lt-selection);
+  outline-offset: -1px;
+}
+
+.lt-tweak-color {
+  display: flex;
+  flex: 1;
+  gap: var(--lt-space-6);
+  align-items: center;
+  font-size: var(--lt-font-size-label);
+}
+
+.lt-tweak-color input {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--lt-primary);
+  border-radius: var(--lt-radius-sm);
+  background: none;
+  cursor: pointer;
+}
+
+.lt-tweak-color input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.lt-tweak-color input::-webkit-color-swatch {
+  border: 0;
+  border-radius: inherit;
+}
+
+/* No colour of its own: a filled swatch would claim it is black. */
+.lt-tweak-color[data-empty] input {
+  border-style: dashed;
+}
+
+.lt-tweak-color[data-empty] input::-webkit-color-swatch {
+  opacity: 0;
+}
+
 .lt-row {
   display: flex;
   gap: var(--lt-space-8);
@@ -220,6 +327,11 @@ export const overlayCss = `
   color: var(--lt-primary);
   cursor: pointer;
   transition: background var(--lt-duration-fast) var(--lt-ease-smooth-out);
+}
+
+.lt-icon-button[aria-pressed="true"] {
+  background: var(--lt-neutral15);
+  color: var(--lt-text);
 }
 
 .lt-icon-button:hover {

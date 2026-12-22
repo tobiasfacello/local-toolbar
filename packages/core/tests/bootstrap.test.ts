@@ -387,3 +387,87 @@ describe('copying', () => {
 		expect(claimed(document, 'c', { metaKey: true, shiftKey: true })).toBe(false);
 	});
 });
+
+describe('tweaking an element', () => {
+	const setup = () => {
+		openShadow();
+		document.body.innerHTML = '<p style="padding-top: 8px">antes</p>';
+		const target = document.querySelector('p') as HTMLElement;
+		// jsdom has no layout, so it does not implement hit testing at all.
+		Object.assign(document, { elementsFromPoint: () => [target] });
+		mount();
+		const shadow = document.querySelector('[data-local-toolbar]')?.shadowRoot as ShadowRoot;
+		press('e');
+		target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+		return { shadow, target };
+	};
+	const type = (shadow: ShadowRoot, title: string, value: string): void => {
+		const input = shadow.querySelector(`[title="${title}"]`) as HTMLInputElement;
+		input.value = value;
+		input.dispatchEvent(new Event('input'));
+	};
+	const saved = () => JSON.parse(localStorage.getItem('local-toolbar:comments') ?? '[]');
+	const send = (shadow: ShadowRoot): void =>
+		(shadow.querySelector('[aria-label="Send comment"]') as HTMLButtonElement).click();
+
+	it('shows what the element has now, and tries what is typed', () => {
+		const { shadow, target } = setup();
+		expect((shadow.querySelector('[title="padding-top"]') as HTMLInputElement).value).toBe('8');
+		type(shadow, 'padding-top', '16');
+		expect(document.head.textContent).toContain('padding-top:16px!important');
+		expect(target.getAttributeNames().some((name) => name.includes('trial'))).toBe(true);
+	});
+
+	it('tries a colour from the picker', () => {
+		const { shadow } = setup();
+		const [text] = shadow.querySelectorAll<HTMLInputElement>('.lt-tweak-color input');
+		if (!text) throw new Error('no colour input');
+		text.value = '#ff0000';
+		text.dispatchEvent(new Event('input'));
+		expect(document.head.textContent).toContain('{color:#ff0000!important}');
+	});
+
+	it('does not ask for a value CSS would have dropped', () => {
+		const { shadow } = setup();
+		type(shadow, 'padding-top', '-4');
+		send(shadow);
+		expect(saved()).toEqual([]);
+	});
+
+	it('keeps changes through a stray click or letter, and drops them on Escape', () => {
+		const { shadow, target } = setup();
+		type(shadow, 'padding-top', '16');
+		(shadow.activeElement as HTMLElement | null)?.blur();
+		target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+		press('c');
+		expect(document.head.textContent).toContain('padding-top:16px');
+		press('Escape');
+		expect(document.head.textContent).not.toContain('padding-top');
+	});
+
+	it('sends a comment with the changes, and takes them off once it is resolved', async () => {
+		const { shadow, target } = setup();
+		type(shadow, 'padding-top', '16');
+		const text = shadow.querySelector('textarea[aria-label="Texto"]') as HTMLTextAreaElement;
+		text.value = 'después';
+		text.dispatchEvent(new Event('input'));
+		send(shadow);
+		await vi.waitFor(() => expect(saved()).toHaveLength(1));
+
+		const [comment] = saved();
+		expect(comment.body).toContain('padding-top: 8px → 16px');
+		expect(comment.body).toContain('text: "antes" → "después"');
+		// What the source still says, so the agent can find it.
+		expect(comment.preview).toBe('<p style="padding-top: 8px">antes</p>');
+		expect(target.textContent).toBe('después');
+
+		(shadow.querySelector('.lt-pin') ?? (await vi.waitFor(() => {
+			const pin = shadow.querySelector('.lt-pin');
+			expect(pin).not.toBe(null);
+			return pin;
+		})))?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+		(shadow.querySelector('[aria-label="Mark resolved"]') as HTMLButtonElement).click();
+		expect(target.outerHTML).toBe('<p style="padding-top: 8px">antes</p>');
+		expect(document.head.textContent).not.toContain('padding-top');
+	});
+});

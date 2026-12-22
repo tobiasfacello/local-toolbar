@@ -82,12 +82,21 @@ export const createCommentStore = (
 	 * Called after load and after the host app re-renders. Comments whose
 	 * selector no longer resolves keep their entry and lose their element, which
 	 * is what makes an orphaned pin visible rather than silently dropped.
+	 *
+	 * `live` are elements already known by reference. One with a change being tried
+	 * on it may read or sit differently from what its comment recorded.
 	 */
-	const reanchor = (url: string = location.href): void => {
+	const reanchor = (
+		url: string = location.href,
+		live: ReadonlyMap<string, Element> = new Map(),
+	): void => {
 		const found = new Map<string, Element>();
 		for (const comment of comments()) {
 			if (!samePage(comment.url, url)) continue;
-			const element = resolveAnchor(comment.selector, comment.preview);
+			const known = live.get(comment.id);
+			const element = known?.isConnected
+				? known
+				: resolveAnchor(comment.selector, comment.preview);
 			if (element) found.set(comment.id, element);
 		}
 

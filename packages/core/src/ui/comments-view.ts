@@ -6,11 +6,16 @@ import type { CommentStore } from '../comments/store.js';
 import type { Attachment, CommentRect } from '../comments/types.js';
 import { formatContext } from '../engine/format.js';
 import { guard } from '../guard.js';
+import { describeChanges, type Trial } from '../tweak/trial.js';
 import { createAttachmentsView } from './attachments-view.js';
 import { icon } from './icons.js';
+import { createTweakView } from './tweak-view.js';
 
 export interface CommentHandlers {
-	onSubmit(body: string, attachments: Attachment[]): void;
+	/** `trial` still has its changes on the page: whoever takes it takes them off. */
+	onSubmit(body: string, attachments: Attachment[], trial: Trial | null): void;
+	/** A tried change altered the element on the page. */
+	onTweak(): void;
 	onSaveEdit(id: string, body: string, attachments: Attachment[]): void;
 	onResolve(id: string): void;
 	onCopyLink(id: string): void;
@@ -36,6 +41,20 @@ const place = (panel: HTMLElement, rect: { x: number; y: number; height: number 
 		Math.max(GAP, window.innerWidth - PANEL_WIDTH - GAP),
 	);
 	panel.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+};
+
+/**
+ * Docks a panel to a side of the screen, clear of the element when it can be.
+ *
+ * Following the element would not do here: trying a size moves it, and controls
+ * that slide away while being used cannot be used. The right wins when neither
+ * side has room, because text starts on the left.
+ */
+const dock = (panel: HTMLElement, rect: { x: number; width: number }): void => {
+	const room = PANEL_WIDTH + GAP * 2;
+	const onLeft = window.innerWidth - rect.x - rect.width < room && rect.x >= room;
+	const left = onLeft ? GAP : Math.max(GAP, window.innerWidth - PANEL_WIDTH - GAP);
+	panel.style.transform = `translate3d(${left}px, ${GAP}px, 0)`;
 };
 
 /** Stored rects are in document space; the pin layer is fixed to the viewport. */
@@ -81,7 +100,16 @@ export const createCommentsView = (
 	hint.textContent = 'Esc to cancel';
 	const send = button('lt-button', 'Send', 'Send comment');
 	send.dataset.variant = 'primary';
-	composerRow.append(hint, send);
+	const tweakToggle = button('lt-icon-button', icon('sliders'), 'Ajustar estilos');
+	const composerActions = document.createElement('div');
+	composerActions.className = 'lt-actions';
+	composerActions.append(tweakToggle, send);
+	composerRow.append(hint, composerActions);
+
+	const tweaks = createTweakView({
+		onChange: () => handlers.onTweak(),
+		onSubmit: () => submit(),
+	});
 
 	/** Images on the draft, held here because a draft is not a stored comment yet. */
 	let draftAttachments: Attachment[] = [];
@@ -89,7 +117,7 @@ export const createCommentsView = (
 		draftAttachments = draftAttachments.filter((item) => item.id !== id);
 		composerShots.render(draftAttachments);
 	});
-	composer.append(composerWhere, input, composerShots.root, composerRow);
+	composer.append(composerWhere, tweaks.root, input, composerShots.root, composerRow);
 
 	// --------------------------------------------------------------- thread
 	const thread = document.createElement('div');
@@ -270,15 +298,18 @@ export const createCommentsView = (
 
 	// ---------------------------------------------------------------- wiring
 	const submit = (): void => {
-		const value = input.value.trim();
-		if (!value) return;
-		handlers.onSubmit(value, draftAttachments);
+		const note = input.value.trim();
+		const trial = tweaks.take();
+		if (!note && !trial) return;
+		const body = [note, trial ? describeChanges(trial.changes()) : ''];
+		handlers.onSubmit(body.filter(Boolean).join('\n\n'), draftAttachments, trial);
 		input.value = '';
 		draftAttachments = [];
 		composerShots.render([]);
 	};
 
 	const onSend = () => submit();
+	const onTweakToggle = () => session.setTweaking(!session.tweaking());
 	const onComposerKey = (event: KeyboardEvent): void => {
 		// Enter sends, Shift+Enter breaks the line: the shape every comment box
 		// has, and the reason the send button is not the only way out.
@@ -327,6 +358,7 @@ export const createCommentsView = (
 	};
 
 	send.addEventListener('click', onSend);
+	tweakToggle.addEventListener('click', onTweakToggle);
 	input.addEventListener('keydown', onComposerKey);
 	resolveButton.addEventListener('click', onResolveClick);
 	linkButton.addEventListener('click', onLinkClick);
@@ -377,10 +409,21 @@ export const createCommentsView = (
 		composer.hidden = mode !== 'composing';
 		if (mode === 'composing' && draft) {
 			const rect = draft.element.getBoundingClientRect();
-			place(composer, rect);
+			if (session.tweaking()) dock(composer, rect);
+			else place(composer, rect);
 			composerWhere.textContent = 'Anchored to the highlighted element';
 			input.focus();
 		}
+	});
+
+	createEffect(() => {
+		const draft = session.draft();
+		const tweaking = session.tweaking();
+		tweaks.root.hidden = !tweaking;
+		tweakToggle.setAttribute('aria-pressed', String(tweaking));
+		// Leaving the draft by any route takes its changes off the page.
+		if (!draft) tweaks.discard();
+		else if (tweaking) tweaks.open(draft.element);
 	});
 
 	createEffect(() => {
@@ -452,7 +495,9 @@ export const createCommentsView = (
 		document.removeEventListener('drop', onDrop);
 		input.removeEventListener('paste', onPaste);
 		editInput.removeEventListener('paste', onPaste);
+		tweaks.discard();
 		send.removeEventListener('click', onSend);
+		tweakToggle.removeEventListener('click', onTweakToggle);
 		input.removeEventListener('keydown', onComposerKey);
 		resolveButton.removeEventListener('click', onResolveClick);
 		linkButton.removeEventListener('click', onLinkClick);
@@ -468,4 +513,9 @@ export const createCommentsView = (
 		thread.remove();
 		scrim.remove();
 	});
+
+	return {
+		/** Whether the open draft has changes on the page that leaving would lose. */
+		tweaked: tweaks.dirty,
+	};
 };

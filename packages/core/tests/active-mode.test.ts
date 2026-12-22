@@ -8,6 +8,7 @@ import {
 
 const IDLE: ModeSnapshot = {
 	commentMode: 'off',
+	tweaking: false,
 	panel: 'none',
 	frozen: false,
 	selectionCount: 0,
@@ -33,11 +34,16 @@ describe('activeMode', () => {
 		}
 	});
 
+	it('tells the style controls apart from a plain comment', () => {
+		expect(activeMode({ ...IDLE, commentMode: 'composing', tweaking: true })).toBe('tweaking');
+	});
+
 	it('prefers the most invasive mode when several are on', () => {
 		// The button offers a way out of whatever is interfering most with the
 		// page, so the order is by how much each one takes over.
 		const everything: ModeSnapshot = {
 			commentMode: 'pointing',
+			tweaking: false,
 			panel: 'open-graph',
 			frozen: true,
 			selectionCount: 3,
@@ -56,6 +62,7 @@ describe('the presentation tables', () => {
 	it('covers every mode, so the button can never render blank', () => {
 		const modes = [
 			'commenting',
+			'tweaking',
 			'freeze',
 			'selecting',
 			'inspecting',
