@@ -2,6 +2,10 @@ packages:
   - "packages/*"
   - "apps/*"
 
+# Force patched Vite across direct and transitive dependents (Vitest, plugins).
+overrides:
+  vite: "^7.3.8"
+
 # pnpm 11 requires build scripts to be approved explicitly. esbuild needs its
 # postinstall to link the platform-native binary; without it the build fails.
 allowBuilds:
